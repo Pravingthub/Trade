@@ -66,3 +66,9 @@ def test_results_today_flagged_as_event_risk():
     res = SC.run(uni, {"ABC": candles()}, candles(seed=5), {**CFG, "top_n": 1}, 1000,
                  [{"title": "ABC Ltd - Financial Results for the quarter"}])
     assert res["top"][0]["event_risk"] and res["top"][0]["news"]
+
+
+def test_banned_stock_gets_shares_only():
+    r = {"symbol": "SAIL", "cpr_top": 510.0, "cpr_bottom": 508.0, "atr": 12.0, "has_options": True, "lot_size": 400}
+    p = SC.plan(r, 1000, banned={"SAIL"})
+    assert "F&O ban" in p["long"]["options"] and p["long"]["shares"] == 333

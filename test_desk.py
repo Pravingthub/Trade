@@ -94,3 +94,19 @@ def test_demo_dates_follow_the_calendar_when_not_pinned(monkeypatch):
     monkeypatch.delenv("PRAVIN_DEMO_LAST_SESSION", raising=False)
     p = FixtureMarketDataProvider(n_sessions=300)
     assert p.sessions[-1] > date(2026, 11, 10)           # no longer frozen on 10 November
+
+
+def test_fed_minutes_after_release_are_released_not_unread(tmp_path):
+    from datetime import datetime as DT
+
+    import build_dashboard as D
+    from pravin_quant import IST
+    ev = tmp_path / "events.csv"
+    ev.write_text("# reviewed: 2026-11-10\ndate,time_ist,region,event,impact,verified,source\n"
+                  "2026-11-11,00:30,US,FOMC minutes of the 27-28 Oct meeting,medium,yes,federalreserve.gov\n")
+    out = tmp_path / "d.html"
+    D.build(out, "fixture", news_db=tmp_path / "n.db", journal_db=tmp_path / "j.db", events_path=ev,
+            now=DT(2026, 11, 11, 10, 0, tzinfo=IST))
+    import json as _j
+    d = _j.loads(out.read_text().split("const DATA = ")[1].split(";\n")[0])
+    assert [e["state"] for e in d["brief"]["events"]] == ["released"]

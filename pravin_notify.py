@@ -138,6 +138,8 @@ def plan_message(data: dict) -> str:
         L += ["", f"■ {p['symbol']}: {p['call']}", f"Stance: {p['stance'].replace('_', ' ')}"]
         if p.get("cross_check"):
             L.append(f"Cross-check: {p['cross_check']['text']}")
+        if not (data.get("derivs") or {}).get("simulated"):
+            L += [f"· {x}" for x in inst.get("derivs_lines", [])[:5]]
         for c in p["cases"]:
             if c["direction"] == "WAIT":
                 L.append(f"• Opens inside: {c['trigger']}.")
@@ -145,6 +147,31 @@ def plan_message(data: dict) -> str:
                 L.append(f"• If {c['if']}: {c['direction']} on {c['trigger']}; stop {c['stop']}, target {c['target']}.")
     L += ["", f"Risk today: {r['max_trades']} trades max · ₹{f(r['per_trade'], 0)} each · stop for the day at ₹{f(r['daily_stop'], 0)}.",
           "No new trades after 14:30. Flat by 15:15."]
+    return "\n".join(L)
+
+
+def insights_message(data: dict, run_at: datetime) -> str:
+    """What is real today even without Zerodha: global lean, notable announcements, events.
+    Sent when the 08:50 run was late. Price levels are left out (demo until Zerodha)."""
+    m = data.get("market_read") or {}
+    L = [f"🕘 The 08:50 plan was late (this run started at {run_at:%H:%M}). Today's real insights:"]
+    if m:
+        L.append(f"Overnight lean: {m['lean'].upper()} ({m['score']:+d}). {m['how_to_use']}")
+        L += [f"• {d['text']}" for d in m.get("drivers", [])[:4]]
+    news = [a for a in data.get("news", []) if a.get("bias") not in (None, "routine")]
+    if news:
+        L.append(f"Announcements: {len(news)} notable, e.g. {news[0]['publisher']}: {news[0]['title'][:90]}")
+    else:
+        L.append("Announcements: nothing market-moving from RBI, SEBI or BSE.")
+    for e in data["brief"].get("events", []):
+        L.append(f"📅 {e['event'].split(' (')[0]} → affects {e['affects_session']}. {e.get('reading', '')}")
+    dv = data.get("derivs") or {}
+    if dv and not dv.get("simulated"):
+        for inst in data.get("instruments", []):
+            if inst.get("derivs_lines"):
+                L.append(f"{inst['meta']['symbol']}: " + " · ".join(inst["derivs_lines"][:3]))
+    else:
+        L.append("Price levels on the desk are demo until Zerodha is connected.")
     return "\n".join(L)
 
 
@@ -263,9 +290,7 @@ def auto(desk_html: Path, n: Notifier | None, now: datetime | None = None, failu
     elif dtime(9, 30) < t < dtime(15, 30) and session == now.date().isoformat():
         plan_key = hashlib.sha256(f"plan-{session}".encode()).hexdigest()[:16]
         if plan_key not in n._sent():                     # the 08:50 run never happened in time
-            out.append(n.notify(f"🕘 Today's plan was not sent: the 08:50 job did not start on time "
-                                f"(this run started at {now:%H:%M}). The desk is up to date; open it for the plan.",
-                                loud=False, key=f"plan-missed-{session}"))
+            out.append(n.notify(insights_message(data, now), loud=False, key=f"plan-missed-{session}"))
     for e in data["brief"].get("events", []):
         if e.get("state") == "read":
             text, loud = results_message(e, state.get("lean"), lean)

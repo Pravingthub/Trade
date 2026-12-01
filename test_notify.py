@@ -161,7 +161,8 @@ def test_missed_plan_note_only_when_the_morning_run_never_came(tmp_path):
     n, fake = notifier(tmp_path, datetime(2026, 11, 18, 13, 27, tzinfo=IST))
     NT.auto(desk_file(tmp_path, d), n, datetime(2026, 11, 18, 13, 27, tzinfo=IST), state_path=tmp_path / "s.json")
     notes = [p for m, p in fake.calls if m == "sendMessage"]
-    assert len(notes) == 1 and "plan+was+not+sent" in notes[0]["text"] and notes[0]["disable_notification"] == "true"
+    assert len(notes) == 1 and "plan+was+late" in notes[0]["text"] and notes[0]["disable_notification"] == "true"
+    assert "Overnight+lean" in notes[0]["text"] and "demo+until+Zerodha" in notes[0]["text"]
     # if the plan did go out at 08:50, a late run sends nothing
     (tmp_path / "b").mkdir()
     n2, f2 = notifier(tmp_path / "b", datetime(2026, 11, 18, 8, 50, tzinfo=IST))
@@ -175,3 +176,22 @@ def test_manual_test_message_ignores_quiet_hours_but_automatic_ones_do_not(tmp_p
     n, fake = notifier(tmp_path, datetime(2026, 11, 17, 23, 52, tzinfo=IST))
     assert n.notify("auto", loud=True, key="a") == "quiet_hours"
     assert n.notify("test", loud=True, key="t", force=True) == "sent"
+
+
+def test_unreadable_event_never_triggers_the_unread_warning(tmp_path):
+    d = json.loads(json.dumps(DATA))
+    d["brief"]["events"] = [{"event": "FOMC minutes of the 27-28 Oct meeting", "date": "2026-11-19", "affects_session": "2026-11-19",
+                             "state": "released", "reading": "Minutes that sound worried..."}]
+    n, fake = notifier(tmp_path, datetime(2026, 11, 19, 17, 20, tzinfo=IST))
+    NT.auto(desk_file(tmp_path, d), n, datetime(2026, 11, 19, 17, 20, tzinfo=IST), state_path=tmp_path / "s.json")
+    assert not [p for m, p in fake.calls if m == "sendMessage" and "has+not+been+read" in p["text"]]
+
+
+def test_plan_message_includes_real_derivatives_but_not_simulated():
+    d = json.loads(json.dumps(DATA))
+    d["instruments"][0]["meta"] = {"symbol": "NIFTY 50"}
+    d["instruments"][0]["derivs_lines"] = ["Option chain: call wall 25,300 · put wall 24,700 · PCR 1.10 · max pain 25,000"]
+    d["derivs"] = {"indices": {}}
+    assert "call wall 25,300" in NT.plan_message(d)
+    d["derivs"] = {"simulated": True}
+    assert "call wall" not in NT.plan_message(d)

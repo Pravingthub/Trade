@@ -103,7 +103,7 @@ def score(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda r: (-r["points"], -r["turnover_cr"]))
 
 
-def plan(r: dict, risk_budget: float, rr: float = 2.0) -> dict:
+def plan(r: dict, risk_budget: float, rr: float = 2.0, banned: set | None = None) -> dict:
     """Trigger/stop/target for both sides, sized in shares and (when it fits) option lots."""
     buf = max(r["cpr_top"] - r["cpr_bottom"], 0.25 * r["atr"])
     out = {}
@@ -113,7 +113,9 @@ def plan(r: dict, risk_budget: float, rr: float = 2.0) -> dict:
         target = entry + d * rr * buf
         shares = math.floor(risk_budget / buf)
         opt = None
-        if r["has_options"] and r["lot_size"]:
+        if banned and r["symbol"] in banned:
+            opt = "in the F&O ban list: no new futures or options positions; trade the shares only"
+        elif r["has_options"] and r["lot_size"]:
             lot_risk = 0.6 * buf * r["lot_size"]                 # ≈ delta 0.6 option, before decay and costs
             opt = (f"options fit: 1 lot (≈₹{lot_risk:,.0f} risk at delta 0.6)" if lot_risk <= risk_budget
                    else f"options: one lot risks ≈₹{lot_risk:,.0f}, above your ₹{risk_budget:,.0f}; trade the shares")
@@ -138,10 +140,15 @@ def run(universe: list[dict], history: dict[str, pd.DataFrame], nifty_daily: pd.
         rows.append(a)
     ranked = score(rows)
     news = announcements or []
+    try:
+        import pravin_market as M
+        banned = set((M.load().get("ban_list") or {}).get("symbols") or [])
+    except Exception:                                   # the ban list is optional context
+        banned = set()
     top = []
     for r in ranked[: cfg["top_n"]]:
         hits = [n["title"] for n in news if r["name"].lower() in n["title"].lower() or r["symbol"].lower() in n["title"].lower()]
-        top.append({**r, "plan": plan(r, risk_budget), "news": hits[:3],
+        top.append({**r, "plan": plan(r, risk_budget, banned=banned), "in_ban": r["symbol"] in banned, "news": hits[:3],
                     "event_risk": any("result" in h.lower() for h in hits)})
     return {"built": datetime.now(Q.IST).isoformat(timespec="minutes"), "universe": len(universe),
             "tradable": len(rows), "dropped": dropped, "filters": {k: v for k, v in cfg.items() if not k.startswith("_")},

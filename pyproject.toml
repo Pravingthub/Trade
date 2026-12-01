@@ -11,3 +11,4 @@ ignore = ["E731", "E702", "E701", "B905", "E741"]  # h, l, c is standard OHLC no
 
 [tool.ruff.lint.per-file-ignores]
 "test_indicator_parity.py" = ["E402"]  # import after importorskip
+"test_results.py" = ["W291"]           # verbatim official release text keeps its trailing spaces

@@ -126,6 +126,38 @@ def option_check(service, iid: str, inst: dict, as_of: date, cfg: dict, policy, 
             "warnings": res.get("warnings", []), "rows": res["candidates"][:9]}
 
 
+def demo_derivs(s, instruments: list[dict], as_of) -> dict:
+    """Demo desk only: a SIMULATED option chain (labelled everywhere) and a real volume profile
+    computed from the demo futures candles, so the layout can be seen before Kite."""
+    import pravin_derivs as DV
+    import pravin_profile as PF
+    out = {"simulated": True, "indices": {}, "vix": {"available": False, "reason": "needs Kite (India VIX)"},
+           "fii": {"available": False, "reason": "evening job (NSE participant OI) runs on your Mac"},
+           "breadth": {"available": False, "reason": "needs Kite quotes for the heavyweights"},
+           "ban_list": {"ok": False, "symbols": [], "reason": "evening job runs on your Mac"}}
+    for e in instruments:
+        iid = e["meta"]["id"]
+        if iid not in ("NIFTY50", "BANKNIFTY") or not e.get("brief"):
+            continue
+        spot, step = e["brief"]["last_close"], 50.0 if iid == "NIFTY50" else 100.0
+        rows = DV.simulated_chain(spot, step, seed=11 if iid == "NIFTY50" else 23)
+        chain = {**DV.analyse(rows, spot, step), "simulated": True}
+        prof = {"available": False, "reason": "no futures candles in the demo for this index"}
+        if iid == "NIFTY50":
+            try:
+                fb = s.p.get_historical_candles("NIFTYFUT", "5minute")
+                last_day = fb.index.normalize().unique()
+                prev = [d for d in last_day if d.date() < as_of]
+                if prev:
+                    prof = PF.profile(fb[fb.index.normalize() == prev[-1]])
+            except Exception as ex:                       # demo only: never break the desk
+                prof = {"available": False, "reason": str(ex)[:80]}
+        out["indices"][iid] = {"chain": chain, "profile_prev": prof,
+                               "expiry": {"known": False, "text": "Expiry from the Kite instrument master."},
+                               "futures": {"available": False, "reason": "needs Kite (futures OI)"}}
+    return out
+
+
 def build(out: Path, provider: str = "fixture", news_db: Path | None = None, journal_db: Path | None = None,
           events_path: Path | None = None, now: datetime | None = None):
     import pravin_backtest as BT
@@ -226,10 +258,13 @@ def build(out: Path, provider: str = "fixture", news_db: Path | None = None, jou
     for e in brief["events"]:
         rec = results.get(RS.event_key(e))
         released = now >= datetime.fromisoformat(f"{e['date']}T{(e.get('time_ist') or '00:00')}:00+05:30")
+        readable = RS.cpi_month(e.get("event", "")) is not None or bool(e.get("actual"))
         if rec and rec["status"] == "READ":
             e.update(state="read", outcome=rec.get("judgement"), result_value=rec.get("value"), result_checks=rec.get("checks"))
-        elif released:
+        elif released and readable:
             e.update(state="released_unread", state_reason=(rec or {}).get("reason", "not checked yet"))
+        elif released:
+            e["state"] = "released"            # out, but not a number Vriddhi reads (e.g. Fed minutes): no warning
         else:
             e["state"] = "upcoming"
     market_read = MRD.read(__import__("pravin_global").load(), news, brief["events"], now)
@@ -237,7 +272,12 @@ def build(out: Path, provider: str = "fixture", news_db: Path | None = None, jou
         if e.get("plan"):
             e["plan"]["context"].insert(0, f"Overnight lean: {market_read['lean']} ({market_read['score']:+d}). "
                                            + market_read["how_to_use"])
+    import pravin_market as MK
+    derivs = demo_derivs(s, instruments, as_of) if s.p.data_mode.value == "simulated" else MK.load()
+    for e in instruments:
+        e["derivs_lines"] = MK.summary_lines(derivs, e["meta"]["id"]) if derivs else []
     data = {
+        "derivs": derivs,
         "status": {"provider": s.p.name, "data_mode": s.p.data_mode.value, "next_session": s.next_session().isoformat(),
                    "last_session": s.p.sessions[-1].isoformat(), "calendar": s.cal.source,
                    "built_ist": now.isoformat(timespec="minutes")},

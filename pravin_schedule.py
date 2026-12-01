@@ -6,7 +6,10 @@ Jobs (IST, Monday to Friday, skipped on NSE holidays from nse_holidays.csv):
     08:15  login    Telegram reminder to log in to Kite (Zerodha requires a manual login daily)
     08:50  brief    morning brief and TODAY'S PLAN (+ Telegram)
     09:10  live     live watcher until 15:30 (paper-trades alerts into the journal)
+    09:09  preopen  indicative open vs CPR for NIFTY and BANKNIFTY (Telegram, loud)
+    15:35  close    final option-chain snapshot: saves today's OI for tomorrow's OI changes
     15:45  review   day review to Telegram (silent)
+    19:00  evening  FII positioning (NSE participant OI) and tomorrow's F&O ban list
     18:30  screen   screen all NSE stocks; shortlist to Telegram (silent)
     Sat 10:00 weekly  weekly review to Telegram (silent)
 
@@ -40,7 +43,10 @@ JOBS = {
     "global": [(7, 50)],
     "login": [(8, 15)],
     "brief": [(8, 50)],
+    "preopen": [(9, 9)],
     "live": [(9, 10)],
+    "close": [(15, 35)],
+    "evening": [(19, 0)],
     "review": [(15, 45)],
     "screen": [(18, 30)],
     "weekly": [(10, 0)],
@@ -131,6 +137,16 @@ def run(job: str, provider: str, today: date | None = None, runner=None, notify=
         if not needs_kite:
             return "not started: live alerts need Kite data"
         return f"exit {runner(['pravin_live.py', '--paper'])}"
+    if job == "preopen":
+        if needs_kite and not has_token:
+            return "not run: no Kite login today"
+        return f"exit {runner(['pravin_market.py', 'preopen'])}" if needs_kite else "not run: needs Kite"
+    if job == "close":
+        if needs_kite and not has_token:
+            return "not run: no Kite login today"
+        return f"exit {runner(['pravin_market.py', 'close'])}" if needs_kite else "not run: needs Kite"
+    if job == "evening":
+        return f"exit {runner(['pravin_market.py', 'evening'])}"
     if job == "screen":
         if needs_kite and not has_token:
             return "not run: no Kite login today"

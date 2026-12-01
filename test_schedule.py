@@ -47,3 +47,18 @@ def test_live_runs_with_paper_trading_when_logged_in():
     log, runner, notify = calls()
     S.run("live", "kite", date(2026, 11, 12), runner, notify, has_token=True)
     assert log == [["pravin_live.py", "--paper"]]
+
+
+def test_new_market_jobs_need_kite_and_login():
+    from datetime import date
+
+    import pravin_schedule as S
+    calls = []
+    run = lambda args: calls.append(args) or 0
+    d = date(2026, 12, 2)
+    assert S.run("preopen", "kite", d, run, print, has_token=True) == "exit 0"
+    assert S.run("preopen", "kite", d, run, print, has_token=False).startswith("not run")
+    assert S.run("close", "fixture", d, run, print, has_token=True) == "not run: needs Kite"
+    assert S.run("evening", "fixture", d, run, print, has_token=False) == "exit 0"
+    assert calls == [["pravin_market.py", "preopen"], ["pravin_market.py", "evening"]]
+    assert S.run("preopen", "kite", date(2026, 12, 5), run, print, has_token=True).startswith("skipped")   # Saturday

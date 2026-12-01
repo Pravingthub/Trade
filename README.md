@@ -18,6 +18,13 @@ You decide and you execute in Kite.
 | Option maths | `pravin_options.py` | Implied volatility, Greeks, premium after time decay, break-even, liquidity checks, lot sizing for each strike |
 | Today's plan | `pravin_plan.py` | One instruction per index at the top of the desk: what to do on each kind of open, trigger, stop, target, size, cancel and exit rules; paper-only until a setup proves itself |
 | Stance engine | `pravin_stance.py` | Changes the stance during the day on rules (open, level breaks, high-impact news and heavyweight results, crude/gold/USD-INR/VIX moves, your risk limits), each change with its reason, capped to prevent flip-flopping |
+| Option chain | `pravin_derivs.py` | OI walls (support/resistance), fresh writing, PCR, max pain, OI build-up (long/short build-up, covering, unwinding), India VIX level and percentile |
+| Trading session | `pravin_session.py` | 09:08 pre-open gap vs CPR, expiry-day rules (from the instrument master), F&O ban list (NSE file), time-of-day phase |
+| Volume profile | `pravin_profile.py` | Yesterday's POC and value area from futures candles; initial balance; how the open sits against value |
+| Heavyweights | `pravin_breadth.py` | Whether the index move is broad or carried by HDFC Bank, ICICI Bank, Reliance, Airtel, L&T (weights from NSE's factsheet) |
+| Order flow | `pravin_ticks.py` | Records futures ticks from day one; approximate delta, cumulative delta, book imbalance; "buyers behind the breakout?" on alerts |
+| FII positioning | `pravin_participants.py` | NSE participant-wise OI: FII index-futures long %, day-on-day change, net index options |
+| Market jobs | `pravin_market.py` | Runs all of the above against Kite/NSE into data/derivs.json: snapshot (every 3 min live), close 15:35, pre-open 09:09, evening 19:00 |
 | Stock screen | `pravin_screen.py` | Every evening: all NSE stocks → tradable ones (price and turnover filters) → the best 3–5 for tomorrow, each with triggers and a size that fits your risk; stock options only when one lot fits |
 | Global markets | `pravin_global.py` | Overnight S&P 500, Nasdaq, Nikkei, US VIX, US 10-year, Brent, USD/INR from FRED (free, official) |
 | Automation | `pravin_schedule.py` | Runs news, login reminder, brief, live alerts and the evening review on trading days (macOS) |
@@ -29,6 +36,20 @@ You decide and you execute in Kite.
 (FRED) and official announcements. Prices stay DEMO there: your Zerodha data is used only on your own computer.
 It needs one repository secret: **Settings → Secrets and variables → Actions → New repository secret**,
 name `FRED_API_KEY`. Never put keys in any file in this repository; a test fails if one appears.
+
+## First week with Kite: verification checklist
+
+Everything below was built and tested against simulated Kite and NSE responses. Confirm each against
+the real thing in the first week before relying on it:
+1. CPR and pivots match Kite's chart to the paisa for 5 sessions (NIFTY 50 and NIFTY BANK).
+2. `python pravin_market.py snapshot` shows an option chain whose biggest OI strikes match Kite's option chain screen.
+3. The futures symbol and India VIX quote resolve (`NSE:INDIA VIX`), and futures OI is non-zero.
+4. The 09:09 pre-open message arrives and its indicative open matches Kite at 09:08.
+5. `python pravin_market.py evening` reads the FII report and the ban list (from your Mac; NSE blocks many servers).
+6. Ticks are being recorded in data/ticks/ during the live session (full mode, with depth).
+7. Expiry dates come from the instrument master (no hard-coded weekdays).
+8. Heavyweight weights in vriddhi_config.json are refreshed from NSE's latest monthly factsheet.
+Still to decide (no verified free source yet): FII/DII cash-market figures and GIFT Nifty.
 
 ## Exact timing (cron-job.org)
 
@@ -63,7 +84,7 @@ cd Trade                                   # your project folder
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp env.example .env                        # then open .env and fill in your keys
-pytest -q                                  # should say 319 passed
+pytest -q                                  # should say 355 passed
 ```
 
 1. **Kite Connect**: create an app at developers.kite.trade (paid "Connect" plan; check the current price there).

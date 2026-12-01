@@ -170,3 +170,35 @@ def test_no_source_configured_says_what_to_do():
     ev = [{"date": "2026-11-12", "time_ist": "16:00", "event": "India CPI inflation for October 2026", "previous": "5.54"}]
     s = R.check_released(ev, datetime(2026, 11, 12, 17, 0, tzinfo=IST), [], None, {})
     assert "add the released figure" in s[R.event_key(ev[0])]["reason"]
+
+
+# Verbatim text (page 1) of MoSPI's real October 2026 CPI release, as extracted from the official PDF
+# (mospi.gov.in, embargoed till 16:00 on 12 Nov 2026). The reader must return 6.09, never the food 8.94.
+MOSPI_OCT_2026_REAL = """PRESS RELEASE OF CONSUMER PRICE INDEX ON BASE 2024=100 FOR OCTOBER, 2026
+I. Key Statistics
+A. National Level Indices
+• Year-on-year inflation rate based on All India Consumer Price Index (CPI) with base year 2024 for the 
+month of October, 2026 over October, 2025 is 6.09%(Provisional). Corresponding inflation rates for rural and 
+urban are 6.63% and 5.41%, respectively.
+September, 2026 (Final) October, 2026 (Provisional)
+Rural Urban Combined Rural Urban Combined
+Inflation 
+(%)
+CPI 
+(General) 6.08 4.88 5.54 6.63 5.41 6.09
+CFPI 8.06 7.18 7.74 9.09 8.68 8.94
+• Food Inflation: - Year-on-year inflation rate based on All India Consumer Food Price Index (CFPI) for the 
+month of October, 2026 over October, 2025 is 8.94% (Provisional). Corresponding inflation rates for rural and 
+urban are 9.09% and 8.68%, respectively.
+Highlights
+Retail inflation based on Consumer Price Index in October, 2026 is 6.09%
+Year on year food inflation, based on Consumer Food Price Index, in October, 2026 is 8.94%
+CPI for November 2026 will be released on 14th December, 2026 (Monday) or the next working 
+day in case of 14th being a holiday.
+"""
+
+
+def test_reads_the_real_mospi_october_2026_release():
+    r = R.extract_cpi(MOSPI_OCT_2026_REAL, "october", 2026, previous=5.54)
+    assert r.status == "READ" and r.value == 6.09 and (r.rural, r.urban) == (6.63, 5.41)
+    assert "differs from food inflation (8.94%)" in r.checks

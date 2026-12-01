@@ -234,6 +234,7 @@ footer b{color:var(--muted);font-weight:500}
 
 <section class="tab" data-tab="market" hidden><div class="desk">
   <section class="p c12" id="mread" aria-label="Market read"></section>
+  <section class="p c12"><div class="ph"><h2 id="dvh">Derivatives &amp; positioning</h2><span class="aside" id="dvaside"></span></div><div class="pb" id="derivs"></div></section>
   <section class="p c4"><div class="ph"><h2>Global overnight</h2><span class="aside" id="glaside"></span></div><div class="pb" id="global"></div></section>
   <section class="p c5"><div class="ph"><h2>Official announcements</h2>
     <div class="seg" id="nf"><button data-f="notable" aria-pressed="true">Notable</button><button data-f="all" aria-pressed="false">All</button><button data-f="bank" aria-pressed="false">Banking</button></div></div>
@@ -400,8 +401,36 @@ function todayctx() {
     })() +
     line("Risk left today", `${r.trades_left}/${r.max_trades} trades · ₹${f(r.per_trade, 0)} each`) +
     line("Stop for the day", `₹${f(r.daily_stop, 0)} or ${r.loss_lockout} losses in a row`) +
+    ((x.derivs_lines || []).length ? `<div class="lbl" style="margin-top:8px">Derivatives${(DATA.derivs || {}).simulated ? " (SIMULATED in demo)" : ""}</div><ul class="ctx" style="margin-top:4px">${x.derivs_lines.slice(0, 4).map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : "") +
     (p ? `<ul class="ctx">${p.context.filter(t => !t.startsWith("Overnight lean")).slice(0, 2).map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : "") +
     `<p class="note">No new trades after 14:30 · flat by 15:15 · log the plan in the journal before entering.</p>`;
+}
+
+function derivsPanel() {
+  const D = DATA.derivs || {}, x = cur(), iid = x.meta.id, i = (D.indices || {})[iid];
+  $("dvh").textContent = "Derivatives & positioning · " + x.meta.symbol;
+  $("dvaside").innerHTML = D.simulated ? '<span class="tag warn">SIMULATED option chain (demo)</span>' : (D.updated ? "updated " + esc(String(D.updated).replace("T", " ")) : "");
+  if (!i) { $("derivs").innerHTML = `<p class="empty">Option chain, futures OI, VIX, expiry and FII positioning cover NIFTY 50 and NIFTY BANK. ${D.indices ? "" : "No data yet: the snapshot job runs once Kite is connected."}</p>`; return; }
+  const na = o => `<p class="empty">${esc((o && o.reason) || "not available")}</p>`;
+  const ch = i.chain || {};
+  const walls = (arr, cls) => (arr || []).map(w => `<div class="row"><span class="k num">${f(w.strike, 0)}</span><span class="num ${cls}" style="text-align:right">${f(w.oi / 1e5, 1)} L<span class="src" style="display:block">${w.chg >= 0 ? "+" : ""}${f(w.chg / 1e5, 1)} L today</span></span></div>`).join("");
+  const p = i.profile_prev || {}, fu = i.futures || {}, v = D.vix || {}, fi = D.fii || {}, b = D.breadth || {}, e = i.expiry || {};
+  $("derivs").innerHTML = `<div class="cases">
+    <div class="case"><h3>Option chain</h3>${ch.available ? `<ul class="ctx" style="margin:0 0 8px">${ch.summary.map(t => `<li>${esc(t)}</li>`).join("")}</ul>
+      <div class="lbl">Call OI walls (resistance)</div>${walls(ch.resistance, "bear")}<div class="lbl" style="margin-top:8px">Put OI walls (support)</div>${walls(ch.support, "bull")}
+      <p class="note">${esc(ch.note || "")}</p>` : na(ch)}</div>
+    <div class="case"><h3>Futures, volatility, expiry</h3>
+      ${fu.available ? `<div class="row"><span class="k">Futures OI</span><span>${esc(fu.buildup)}<span class="src" style="display:block">${esc(fu.meaning)}</span></span></div><div class="row"><span class="k">Basis</span><span class="num">${f(fu.basis)}</span></div>` : `<div class="row"><span class="k">Futures OI</span><span class="src">${esc(fu.reason || "")}</span></div>`}
+      ${v.available ? `<div class="row"><span class="k">India VIX</span><span class="num">${f(v.vix)} · ${esc(v.level)}${v.percentile_1y != null ? ` · ${f(v.percentile_1y, 0)}th pct` : ""}<span class="src" style="display:block">${esc(v.meaning)}</span></span></div>` : `<div class="row"><span class="k">India VIX</span><span class="src">${esc(v.reason || "")}</span></div>`}
+      <div class="row"><span class="k">Expiry</span><span>${esc(e.text || "")}</span></div>
+      ${(e.rules || []).map(r => `<p class="note bear" style="margin:4px 0">${esc(r)}</p>`).join("")}
+      <div class="lbl" style="margin-top:8px">Yesterday's volume profile (futures)</div>
+      ${p.available ? `<div class="row"><span class="k">Value area</span><span class="num">${f(p.val, 0)}–${f(p.vah, 0)}</span></div><div class="row"><span class="k">POC</span><span class="num">${f(p.poc, 0)}</span></div>` : na(p)}</div>
+    <div class="case"><h3>Positioning &amp; breadth</h3>
+      <div class="lbl">FII index derivatives (NSE, end of day)</div>${fi.available ? `<ul class="ctx" style="margin:4px 0 8px">${fi.summary.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : na(fi)}
+      <div class="lbl">Heavyweights</div>${b.available ? `<p style="margin:4px 0;font-size:12.5px">${esc(b.text)}</p><p class="src">${esc(b.source || "")}</p>` : na(b)}
+      <div class="lbl" style="margin-top:8px">F&amp;O ban list (tomorrow)</div>${(D.ban_list || {}).ok ? `<p style="margin:4px 0">${(D.ban_list.symbols || []).length ? esc(D.ban_list.symbols.join(", ")) : "none"}</p>` : na({ reason: (D.ban_list || {}).reason })}</div>
+  </div><p class="note">All of this is context shown beside the plan. None of it changes a trade decision until testing shows it improves the setups.</p>`;
 }
 
 function mread() {
@@ -622,6 +651,7 @@ function feeds() {
   const unv = cal.unverified_rows ? `<li class="empty">${cal.unverified_rows} unverified row(s) ignored.</li>` : "";
   const IMP = { high: "Big event", medium: "Medium event", low: "Minor" };
   $("events").innerHTML = head + unv + (ev.length ? ev.map(e => `<li><span class="imp ${e.impact}">${IMP[e.impact] || esc(e.impact)}</span><span class="t">${esc(e.event)}</span>${e.state === "read" && e.outcome ? `<span class="m ${e.outcome.bias === "adverse" ? "bear" : e.outcome.bias === "supportive" ? "bull" : ""}" style="font-size:12.5px;font-weight:600;margin-top:3px">OUT: ${esc(e.outcome.text)}</span><span class="m">Read from the official release; checks: ${esc((e.result_checks || []).join("; "))}</span>`
+      : e.state === "released" ? `<span class="m" style="color:var(--ink);font-size:12px;margin-top:3px">Released. Vriddhi does not read this kind of release automatically; how to read it: ${esc(e.reading || "")}</span>`
       : e.state === "released_unread" ? `<span class="m bear" style="font-size:12.5px;font-weight:600;margin-top:3px">Released, not read yet: ${esc(e.state_reason || "")}. Check the official release yourself; the lean does not include it.</span>`
       : `<span class="m" style="color:var(--ink);font-size:12px;margin-top:3px">${esc(e.reading || "")}</span>`}<span class="m">${dt(e.date)} ${esc(e.time_ist || "")} IST · ${esc(e.region || "")} · affects the ${dt(e.affects_session)} session · ${esc(e.source || "")}</span></li>`).join("")
     : (cal.checked ? `<li class="empty">Nothing scheduled in the next 7 days.</li>` : ""));
@@ -675,7 +705,7 @@ $("tabs").addEventListener("click", e => { const b = e.target.closest("button");
 addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 document.addEventListener("click", e => { const a = e.target.closest('a[href^="#"]'); if (a && TABS.includes(a.getAttribute("href").slice(1))) { e.preventDefault(); showTab(a.getAttribute("href").slice(1)); } });
 
-function render() { topbar(); tape(); if (!cur().verdict) return; plan(); keylv(); todayctx(); stocks(); mread(); globalPanel(); watch(); verdict(); regime(); cands(); posture(); ladder(); chart(); risk(); feeds(); options(); mtf(); foot(); }
+function render() { topbar(); tape(); if (!cur().verdict) return; plan(); keylv(); todayctx(); stocks(); mread(); derivsPanel(); globalPanel(); watch(); verdict(); regime(); cands(); posture(); ladder(); chart(); risk(); feeds(); options(); mtf(); foot(); }
 $("period").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; S.p = b.dataset.p; [...$("period").children].forEach(x => x.setAttribute("aria-pressed", String(x === b))); ladder(); });
 $("nf").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; S.nf = b.dataset.f; [...$("nf").children].forEach(x => x.setAttribute("aria-pressed", String(x === b))); feeds(); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);

@@ -206,3 +206,19 @@ def test_resolve_proxies_picks_nearest_future_and_vix():
     p = K.resolve_proxies(Fake(), date(2026, 11, 11))
     assert p["Crude (MCX)"]["symbol"] == "CRUDEOIL26NOV" and p["India VIX"]["token"] == 264969
     assert "Gold (MCX)" not in p                             # only an expired contract: not used
+
+
+def test_setup_alert_gets_order_flow_chain_and_phase_context(watcher):
+    from datetime import datetime
+
+    from pravin_live import Alert, enrich_setup
+    from pravin_quant import IST
+    a = Alert("k", "setup", "NIFTY: CPR-NARROW-OPEN long triggered", datetime(2026, 12, 2, 9, 40, tzinfo=IST),
+              {"side": "long"})
+    derivs = {"indices": {"NIFTY50": {"chain": {"available": True, "resistance": [{"strike": 25300}],
+                                                "support": [{"strike": 24700}], "pcr": 1.1, "max_pain": 25000}}}}
+    of = [{"delta": 50, "cum_delta": 50}, {"delta": 120, "cum_delta": 170}]
+    out = enrich_setup(a, "NIFTY50", datetime(2026, 12, 2, 9, 40, tzinfo=IST), derivs, of)
+    assert "buyers behind the breakout" in out.text and "call wall 25,300" in out.text and "trend window" in out.text
+    level = Alert("l", "level", "crossed", datetime(2026, 12, 2, 9, 40, tzinfo=IST))
+    assert enrich_setup(level, "NIFTY50", datetime(2026, 12, 2, 9, 40, tzinfo=IST), derivs, of).text == "crossed"

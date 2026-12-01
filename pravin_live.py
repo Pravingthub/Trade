@@ -258,8 +258,35 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
     proxy_by_token = {v["token"]: (k, v) for k, v in proxies.items()}
     proxy_open: dict[int, float] = {}
     notify("Watching proxies: " + (", ".join(f"{k} ({v['symbol']})" for k, v in proxies.items()) or "none found"))
+    import pravin_market as M
+    import pravin_ticks as T
+    nfo = kite.instruments("NFO")
+    fut_tokens = {}
+    for iid, u in M.UNDERLYINGS.items():
+        f = M.nearest_future(nfo, u["name"], today)
+        if f:
+            fut_tokens[int(f["instrument_token"])] = (iid, u["name"] + "FUT")
+    recorder = T.Recorder()
+    notify("Recording order flow for: " + (", ".join(n for _, n in fut_tokens.values()) or "none found"))
     kt = KiteTicker(env["KITE_API_KEY"], load_token())
     lock = threading.Lock()
+
+    def poll_derivs():
+        while datetime.now(IST).time() < time(15, 30):
+            try:
+                M.snapshot(kite, today)
+            except Exception as e:                  # option-chain problems never stop price monitoring
+                print("derivatives snapshot failed:", e)
+            _time.sleep(180)
+
+    threading.Thread(target=poll_derivs, daemon=True).start()
+
+    def enrich(a, w):
+        if a.kind != "setup":
+            return a
+        name = next((n for i, n in fut_tokens.values() if i == w.iid), None)
+        of = T.bars(recorder.read(today.isoformat(), name)) if name else []
+        return enrich_setup(a, w.iid, datetime.now(IST), M.load(), of)
 
     def poll_news():
         import pravin_news as N
@@ -309,15 +336,24 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
                         for a in w.on_proxy(pr[0], chg, pr[1]["threshold_pct"], datetime.now(IST)):
                             notify(a)
                     continue
+                fut = fut_tokens.get(t["instrument_token"])
+                if fut:
+                    try:
+                        recorder.write(fut[1], t)
+                    except Exception as e:          # recording must never stop alerts
+                        print("tick record failed:", e)
+                    continue
                 w = watchers.get(t["instrument_token"])
                 if w:
                     for a in w.on_tick(datetime.now(IST), float(t["last_price"])):
-                        notify(a)
+                        notify(enrich(a, w))
 
     def on_connect(ws, response):
         toks = list(watchers) + list(proxy_by_token)
-        ws.subscribe(toks)
+        ws.subscribe(toks + list(fut_tokens))
         ws.set_mode(ws.MODE_LTP, toks)
+        if fut_tokens:
+            ws.set_mode(ws.MODE_FULL, list(fut_tokens))          # depth + volume for order flow
 
     def on_close(ws, code, reason):
         print(f"WebSocket closed ({code}): {reason}")
@@ -340,6 +376,23 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
 
 
 LOUD_KINDS = {"setup", "stance", "feed", "paper"}
+
+
+def enrich_setup(alert: "Alert", iid: str, now: datetime, derivs: dict, of_bars: list[dict]) -> "Alert":
+    """Add the context a professional checks before acting: order flow, option chain, time of day.
+    Context only: it never changes whether the setup triggered."""
+    if alert.kind != "setup":
+        return alert
+    import pravin_market as M
+    import pravin_session as S
+    import pravin_ticks as T
+    direction = 1 if (alert.data or {}).get("side") == "long" else -1
+    lines = [T.confirmation(of_bars, direction)]
+    lines += M.summary_lines(derivs, iid)[:2]
+    ph = S.phase(now)
+    lines.append(f"Time: {ph['phase']}. {ph['note']}")
+    alert.text = alert.text + "\n" + "\n".join(f"• {x}" for x in lines if x)
+    return alert
 
 
 def route(n, alert: Alert, paper: bool) -> str:

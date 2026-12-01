@@ -68,5 +68,22 @@
     "history_days": 300
   },
   "results_sources": [],
-  "_results_note": "No automatic results source is configured: the PIB feed address tried earlier returned 404. Add an official feed URL here only after it has been verified. Meanwhile enter released figures in events.csv (actual + actual_source)."
+  "_results_note": "No automatic results source is configured: the PIB feed address tried earlier returned 404. Add an official feed URL here only after it has been verified. Meanwhile enter released figures in events.csv (actual + actual_source).",
+  "index_weights": {
+    "_note": "Free-float weights (%) from NSE Indices' monthly factsheet; refresh monthly. Used to measure whether a move is broad or carried by a few heavyweights.",
+    "NIFTY50": {
+      "source": "NSE Indices NIFTY 50 factsheet, 30 Sep 2026",
+      "weights": {
+        "HDFCBANK": 10.38,
+        "ICICIBANK": 9.05,
+        "RELIANCE": 7.58,
+        "BHARTIARTL": 5.1,
+        "LT": 4.2
+      }
+    },
+    "BANKNIFTY": {
+      "source": "not loaded: add from the NIFTY BANK factsheet",
+      "weights": {}
+    }
+  }
 }
