@@ -1,0 +1,15 @@
+[Unit]
+Description=Vriddhi live desk (analysis only; never places orders)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=vriddhi
+WorkingDirectory=/home/vriddhi/vriddhi
+Environment=TZ=Asia/Kolkata
+ExecStart=/home/vriddhi/vriddhi/.venv/bin/python pravin_server.py --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

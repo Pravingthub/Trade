@@ -198,7 +198,8 @@ class Watcher:
             ref = bars["close"].iloc[-1]
             gs = (self.guard_fn(at) if self.guard_fn else self.guard).status(at)
             sz = None
-            lines = [f"{s.name} confirmed. {side} above/below {ref:,.2f} on the next bar.",
+            lines = [f"{s.name} confirmed. {side}: enter at the open of the next 5-minute candle "
+                     f"(signal candle closed at {ref:,.2f}).",
                      f"Stop {setup.stop:,.2f} · target {setup.target:,.2f} ({s.params.get('rr', 2):g}R).",
                      f"Underlying risk {abs(ref - setup.stop):,.2f} points."]
             if self.lot_size:

@@ -1,0 +1,536 @@
+"""Vriddhi live server: one always-on process on a cloud machine.
+
+  * LIVE    connects to Zerodha's feed (KiteTicker): every tick updates prices, levels,
+            stance and alerts; option chain every 3 minutes; futures ticks for order flow.
+  * REPLAY  plays a full demo trading day at speed, through exactly the same engine,
+            so the live desk can be seen working before Zerodha is connected.
+  * Desk    private web page that updates itself every second (WebSocket), with
+            "I took it / Skipped" buttons. Telegram keeps alerting when you are not looking.
+  * Login   Zerodha's daily login from your phone: /kite/login -> Zerodha -> /kite/callback.
+  * Jobs    the built-in scheduler runs every daily job at the exact minute (IST).
+
+    python pravin_server.py --replay            # demo day at speed (no Zerodha needed)
+    python pravin_server.py                     # live (needs .env with Kite keys)
+
+Never places orders. Access is private: run it behind Tailscale (see deploy/README.md),
+and set VRIDDHI_PASSWORD for a second lock.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import threading
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+import pandas as pd
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+import pravin_backtest as B
+import pravin_ticks as T
+from pravin_live import Alert, Watcher, enrich_setup
+from pravin_quant import IST, DailyGuard, RiskPolicy
+
+ROOT = Path(__file__).resolve().parent
+
+
+# ==================================================================== replay source
+def bar_path(o: float, h: float, lo: float, c: float, n: int = 10) -> list[float]:
+    """Prices inside one candle: open -> first extreme -> second extreme -> close
+    (low first on an up candle, high first on a down candle), n points."""
+    pts = [o, lo, h, c] if c >= o else [o, h, lo, c]
+    seg = max(1, (n - 1) // 3)
+    out = []
+    for a, b in zip(pts, pts[1:]):
+        out += [a + (b - a) * k / seg for k in range(seg)]
+    out.append(c)
+    return out[:n] if len(out) >= n else out + [c] * (n - len(out))
+
+
+def replay_stream(bars: dict[str, pd.DataFrame], ticks_per_bar: int = 10):
+    """Yields (ts, iid, price, volume_step) in time order across instruments for one day."""
+    keys = sorted(set().union(*[set(b.index) for b in bars.values()]))
+    cum = defaultdict(float)
+    for t0 in keys:
+        paths = {}
+        for iid, b in bars.items():
+            if t0 in b.index:
+                r = b.loc[t0]
+                paths[iid] = (bar_path(r.open, r.high, r.low, r.close, ticks_per_bar), float(r.get("volume", 0) or 0))
+        for k in range(ticks_per_bar):
+            ts = t0 + timedelta(seconds=300 * k / ticks_per_bar)
+            for iid, (path, vol) in paths.items():
+                cum[iid] += vol / ticks_per_bar
+                yield ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else ts, iid, float(path[k]), cum[iid]
+    # one tick after the last bucket so the final candle is closed
+    if keys:
+        end = keys[-1] + timedelta(minutes=5)
+        for iid, b in bars.items():
+            yield end.to_pydatetime(), iid, float(b.iloc[-1].close), cum[iid]
+
+
+def fake_depth_tick(ts: datetime, price: float, volume: float, prev_price: float | None) -> dict:
+    """Kite-style full tick for replay order flow: trades at the ask on upticks, the bid on downticks."""
+    up = prev_price is None or price >= prev_price
+    return {"exchange_timestamp": ts, "last_price": price, "volume_traded": volume,
+            "depth": {"buy": [{"price": price - (0.0 if not up else 0.05)}], "sell": [{"price": price + (0.0 if up else 0.05)}]},
+            "total_buy_quantity": 1000 if up else 800, "total_sell_quantity": 800 if up else 1000}
+
+
+# ==================================================================== engine
+@dataclass
+class AlertRec:
+    id: str
+    kind: str
+    text: str
+    at: str
+    iid: str
+    data: dict | None = None
+    status: str | None = None          # setup alerts: open -> took / skipped
+
+
+@dataclass
+class Engine:
+    watchers: dict[str, Watcher]
+    mode: str                                         # "live" | "replay"
+    con: object = None                                # journal connection
+    policy: RiskPolicy = field(default_factory=lambda: RiskPolicy(capital=100_000))
+    tg: object = None                                 # Notifier, or None
+    paper: bool = True
+    futures: dict[str, str] = field(default_factory=dict)      # futures name -> index iid
+    derivs_fn: object = None                          # () -> derivs state dict
+    recorder: object = None                           # live: pravin_ticks.Recorder
+    speed: float = 1.0
+    paused: bool = False
+    clock: datetime | None = None
+    last_real_tick: datetime | None = None
+    alerts: deque = field(default_factory=lambda: deque(maxlen=200))
+    of_rows: dict = field(default_factory=lambda: defaultdict(list))
+    prices: dict = field(default_factory=dict)
+    version: int = 0
+    lock: object = field(default_factory=threading.RLock)
+
+    def price(self, iid: str, ts: datetime, px: float) -> list[AlertRec]:
+        with self.lock:
+            self.clock, self.last_real_tick = ts, datetime.now(IST)
+            w = self.watchers.get(iid)
+            if w is None:
+                return []
+            p = self.prices.setdefault(iid, {"open": None})
+            if p["open"] is None and ts.astimezone(IST).time() >= time(9, 15):
+                p["open"] = px
+            p.update(price=px, ts=ts.isoformat())
+            out = [self._alert(w, a) for a in w.on_tick(ts, px)]
+            self.version += 1
+            return out
+
+    def fut_tick(self, name: str, tick: dict) -> None:
+        with self.lock:
+            self.of_rows[name].append(T.flatten(tick))
+            if self.recorder is not None:
+                try:
+                    self.recorder.write(name, tick)
+                except Exception as e:                 # recording never stops the desk
+                    print("tick record failed:", e)
+
+    def _of_bars(self, iid: str) -> list[dict]:
+        name = next((n for n, i in self.futures.items() if i == iid), None)
+        return T.bars(self.of_rows.get(name, [])) if name else []
+
+    def _alert(self, w: Watcher, a: Alert) -> AlertRec:
+        if a.kind == "setup":
+            a = enrich_setup(a, w.iid, a.at, (self.derivs_fn() if self.derivs_fn else {}) or {}, self._of_bars(w.iid))
+        aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
+        rec = AlertRec(aid, a.kind, a.text, a.at.isoformat(), w.iid, a.data, "open" if a.kind == "setup" else None)
+        self.alerts.appendleft(rec)
+        if self.tg is not None:
+            try:
+                import pravin_live as L
+                import pravin_notify as NT
+                if a.kind == "setup" and a.data:
+                    NT.remember_alert(aid, a.data)
+                L.route(self.tg, a, self.paper)
+            except Exception as e:                     # Telegram problems never stop the desk
+                print("telegram failed:", e)
+        return rec
+
+    def act(self, aid: str, action: str) -> str:
+        """Screen buttons: same journal logging as the Telegram buttons."""
+        import pravin_journal as J
+        with self.lock:
+            rec = next((r for r in self.alerts if r.id == aid), None)
+            if rec is None or rec.kind != "setup":
+                return "Unknown alert."
+            if rec.status != "open":
+                return f"Already marked as {rec.status}."
+            if action == "took" and rec.data:
+                tid = J.open_trade(self.con, mode="paper" if self.paper else "live", instrument=rec.data["instrument"],
+                                   kind=rec.data.get("kind", "future"), side=rec.data["side"], entry=rec.data["entry"],
+                                   stop=rec.data["stop"], target=rec.data["target"], qty=rec.data["qty"],
+                                   setup=rec.data["setup"], validated=rec.data.get("validated", False), from_alert=True,
+                                   policy=self.policy, notes="logged from the live desk; confirm the fill")
+                rec.status = "took"
+                self.version += 1
+                return f"Logged as trade #{tid}. Place your stop order now."
+            if action == "skip":
+                self.con.execute("CREATE TABLE IF NOT EXISTS skipped (alert_id TEXT PRIMARY KEY, at TEXT, setup TEXT)")
+                self.con.execute("INSERT OR IGNORE INTO skipped VALUES (?,?,?)",
+                                 (aid, datetime.now(IST).isoformat(), (rec.data or {}).get("setup", "")))
+                self.con.commit()
+                rec.status = "skipped"
+                self.version += 1
+                return "Logged as skipped."
+            return "Unknown action."
+
+    def state(self) -> dict:
+        import pravin_market as M
+        import pravin_session as S
+        with self.lock:
+            derivs = (self.derivs_fn() if self.derivs_fn else {}) or {}
+            now = self.clock or datetime.now(IST)
+            inst = []
+            for iid, w in self.watchers.items():
+                p = self.prices.get(iid, {})
+                px = p.get("price")
+                prev = float(w.ctx.prev["close"])
+                c = w.ctx.cpr
+                lv = sorted(({"name": k, "price": float(v), "dist": (float(v) - px) if px else None}
+                             for k, v in w.levels.items()), key=lambda d: -d["price"])
+                last_stance = next((h for h in reversed(w.stance.history)), None)
+                inst.append({"iid": iid, "name": w.name, "price": px, "prev_close": prev,
+                             "change": (px - prev) if px else None, "change_pct": ((px / prev - 1) * 100) if px else None,
+                             "open": p.get("open"), "cpr_top": float(c.top), "cpr_bottom": float(c.bottom),
+                             "vs_cpr": None if px is None else ("above" if px > c.top else "below" if px < c.bottom else "inside"),
+                             "stance": w.stance.stance, "stance_reason": last_stance.reason if last_stance else "Waiting for the open.",
+                             "stance_history": [{"at": h.at, "new": h.new, "reason": h.reason} for h in w.stance.history][-8:],
+                             "levels": lv, "stale": w.stale, "derivs": M.summary_lines(derivs, iid),
+                             "orderflow": self._of_bars(iid)[-8:]})
+            age = (datetime.now(IST) - self.last_real_tick).total_seconds() if self.last_real_tick else None
+            g = next(iter(self.watchers.values())).guard.status(now) if self.watchers else {}
+            return {"mode": self.mode, "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
+                    "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
+                    "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
+                    "derivs_simulated": bool(derivs.get("simulated"))}
+
+
+# ==================================================================== builders
+def replay_engine(day: date | None = None, speed: float = 60.0) -> tuple[Engine, list]:
+    """Engine over the demo provider's last session; returns (engine, ordered ticks)."""
+    import build_dashboard as BD
+    import pravin_journal as J
+    from pravin_api import Service, make_provider
+    s = Service(make_provider("fixture"))
+    day = day or s.p.sessions[-1]
+    policy = RiskPolicy(capital=100_000)
+    guard = DailyGuard(policy)
+    watchers, bars = {}, {}
+    for iid in ("NIFTY50", "BANKNIFTY"):
+        daily = B._date_index(s.p.get_historical_candles(iid, "day"))
+        watchers[iid] = Watcher(iid, s.p.instrument(iid).symbol, daily[daily.index < day], day, set(), guard,
+                                None, show_unvalidated=True)
+        b5 = s.p.get_historical_candles(iid, "5minute")
+        bars[iid] = b5[b5.index.tz_convert(IST).date == day]
+    fb = s.p.get_historical_candles("NIFTYFUT", "5minute")
+    bars["NIFTYFUT"] = fb[fb.index.tz_convert(IST).date == day]
+    cache = {}
+
+    def derivs():
+        spot = (e.prices.get("NIFTY50") or {}).get("price")
+        key = round(spot / 50) if spot else None
+        if key not in cache:                                    # refresh as price moves, like live
+            insts = [{"meta": {"id": i}, "brief": {"last_close": (e.prices.get(i) or {}).get("price")
+                                                   or float(w.ctx.prev["close"])}} for i, w in watchers.items()]
+            cache.clear()
+            cache[key] = BD.demo_derivs(s, insts, day)
+        return cache[key]
+    e = Engine(watchers, "replay", con=J.connect(":memory:"), policy=policy, futures={"NIFTYFUT": "NIFTY50"},
+               derivs_fn=derivs, speed=speed)
+    return e, list(replay_stream(bars))
+
+
+async def run_replay(e: Engine, ticks: list, tick_seconds: float = 30.0, loop_forever: bool = True):
+    """tick_seconds: market seconds between ticks (10 ticks per 5-minute candle = 30 s); speed divides it."""
+    prev = {}
+    while True:
+        for ts, iid, px, vol in ticks:
+            while e.paused:
+                await asyncio.sleep(0.2)
+            if iid in e.futures:
+                e.fut_tick(iid, fake_depth_tick(ts, px, vol, prev.get(iid)))
+                prev[iid] = px
+            else:
+                e.price(iid, ts, px)
+            await asyncio.sleep(tick_seconds / max(e.speed, 0.1) / 3)    # 3 instruments share each tick slot
+        if not loop_forever:
+            return
+        await asyncio.sleep(10)
+        fresh, ticks2 = replay_engine(speed=e.speed)
+        with e.lock:
+            e.watchers, e.alerts, e.of_rows, e.prices = fresh.watchers, fresh.alerts, fresh.of_rows, fresh.prices
+            e.derivs_fn = fresh.derivs_fn
+        ticks = ticks2
+
+
+def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
+    """Engine on today's Kite data; returns (engine, token -> (kind, id))."""
+    import pravin_journal as J
+    import pravin_market as M
+    from pravin_kite import DEFAULT_INSTRUMENTS, LocalStore, kite_client, resolve_tokens
+    kite = kite_client()
+    store = LocalStore()
+    today = datetime.now(IST).date()
+    policy = RiskPolicy(capital=100_000)
+    con = J.connect()
+    guard = DailyGuard(policy)
+    tokens = resolve_tokens(kite, DEFAULT_INSTRUMENTS)
+    watchers, routes = {}, {}
+    for iid, tok in tokens.items():
+        daily = B._date_index(store.load(iid, "day"))
+        rep = B.latest_results(iid) or {"results": []}
+        validated = {r["strategy"]["id"] for r in rep["results"] if r["verdict"]["status"] == "candidate_for_paper_trading"}
+        watchers[iid] = Watcher(iid, DEFAULT_INSTRUMENTS[iid][1], daily[daily.index < today], today,
+                                validated, guard, store.meta().get("lot_sizes", {}).get(iid))
+        routes[tok] = ("index", iid)
+    nfo = kite.instruments("NFO")
+    futures = {}
+    for iid, u in M.UNDERLYINGS.items():
+        f = M.nearest_future(nfo, u["name"], today)
+        if f:
+            futures[u["name"] + "FUT"] = iid
+            routes[int(f["instrument_token"])] = ("future", u["name"] + "FUT")
+    e = Engine(watchers, "live", con=con, policy=policy, tg=tg, paper=paper, futures=futures, derivs_fn=M.load,
+               recorder=T.Recorder())
+    e.kite = kite
+    return e, routes
+
+
+def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) -> None:
+    from kiteconnect import KiteTicker
+
+    import pravin_market as M
+    kt = KiteTicker(api_key, access_token)
+
+    def on_ticks(ws, ticks):
+        now = datetime.now(IST)
+        for t in ticks:
+            kind, name = routes.get(t["instrument_token"], (None, None))
+            if kind == "index":
+                e.price(name, now, float(t["last_price"]))
+            elif kind == "future":
+                e.fut_tick(name, t)
+
+    def on_connect(ws, response):
+        idx = [k for k, v in routes.items() if v[0] == "index"]
+        fut = [k for k, v in routes.items() if v[0] == "future"]
+        ws.subscribe(idx + fut)
+        ws.set_mode(ws.MODE_LTP, idx)
+        if fut:
+            ws.set_mode(ws.MODE_FULL, fut)
+
+    kt.on_ticks, kt.on_connect = on_ticks, on_connect
+    kt.connect(threaded=True)
+
+    def derivs_loop():
+        while datetime.now(IST).time() < time(15, 31):
+            try:
+                M.snapshot(e.kite, datetime.now(IST).date())
+                e.version += 1
+            except Exception as ex:                       # never stops the price feed
+                print("derivatives snapshot failed:", ex)
+            threading.Event().wait(180)
+    threading.Thread(target=derivs_loop, daemon=True).start()
+
+
+# ==================================================================== scheduler (exact IST minutes)
+def due_jobs(now: datetime, done: set, is_session) -> list[str]:
+    from pravin_schedule import JOBS
+    out = []
+    for job, slots in JOBS.items():
+        for h, m in slots:
+            key = (job, now.date().isoformat(), h, m)
+            weekly_ok = job == "weekly" and now.weekday() == 5
+            day_ok = weekly_ok or (job != "weekly" and is_session(now.date()))
+            if day_ok and (now.hour, now.minute) == (h, m) and key not in done:
+                done.add(key)
+                out.append(job)
+    return out
+
+
+# ==================================================================== web app
+def _cookie(password: str) -> str:
+    return hmac.new(password.encode(), b"vriddhi-desk", hashlib.sha256).hexdigest()
+
+
+def create_app(get_engine, kite_factory=None, password: str | None = None):
+    app = FastAPI(title="Vriddhi live desk")
+    password = password if password is not None else os.environ.get("VRIDDHI_PASSWORD")
+
+    def authed(cookies) -> bool:
+        return not password or cookies.get("vt") == _cookie(password)
+
+    @app.middleware("http")
+    async def gate(request: Request, call_next):
+        open_paths = ("/login", "/health")
+        if request.url.path.startswith(open_paths) or authed(request.cookies):
+            return await call_next(request)
+        return RedirectResponse("/login")
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form():
+        return ('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<body style="font-family:system-ui;background:#0e1116;color:#e6e6e6;display:grid;place-items:center;height:100vh">'
+                '<form method="post" action="/login"><h3>Vriddhi</h3><input type="password" name="pw" autofocus '
+                'style="padding:10px;font-size:16px"> <button style="padding:10px">Open</button></form>')
+
+    @app.post("/login")
+    async def login_post(request: Request):
+        form = dict(x.split("=", 1) for x in (await request.body()).decode().split("&") if "=" in x)
+        from urllib.parse import unquote_plus
+        if password and hmac.compare_digest(unquote_plus(form.get("pw", "")), password):
+            r = RedirectResponse("/", status_code=303)
+            r.set_cookie("vt", _cookie(password), httponly=True, samesite="strict", max_age=30 * 86400)
+            return r
+        return RedirectResponse("/login", status_code=303)
+
+    @app.get("/health")
+    def health():
+        e = get_engine()
+        return {"ok": True, "mode": e.mode if e else None}
+
+    @app.get("/", response_class=HTMLResponse)
+    def desk():
+        return (ROOT / "live_template.html").read_text()
+
+    @app.get("/api/state")
+    def state():
+        e = get_engine()
+        return JSONResponse(e.state() if e else {"mode": "idle"})
+
+    @app.post("/api/alerts/{aid}/{action}")
+    def act(aid: str, action: str):
+        e = get_engine()
+        return {"message": e.act(aid, action) if e else "Not running."}
+
+    @app.post("/api/replay/{cmd}")
+    def replay_ctl(cmd: str, x: float = 60.0):
+        e = get_engine()
+        if not e or e.mode != "replay":
+            return {"message": "Only in replay mode."}
+        if cmd == "pause":
+            e.paused = True
+        elif cmd == "resume":
+            e.paused = False
+        elif cmd == "speed":
+            e.speed = max(1.0, min(600.0, x))
+        return {"paused": e.paused, "speed": e.speed}
+
+    @app.websocket("/ws")
+    async def ws(sock: WebSocket):
+        if password and sock.cookies.get("vt") != _cookie(password):
+            await sock.close(code=4401)
+            return
+        await sock.accept()
+        try:
+            while True:
+                e = get_engine()
+                await sock.send_text(json.dumps(e.state() if e else {"mode": "idle"}, default=str))
+                await asyncio.sleep(1)
+        except (WebSocketDisconnect, RuntimeError):
+            return
+
+    @app.get("/kite/login")
+    def kite_login():
+        k = (kite_factory or _kite_noauth)()
+        return RedirectResponse(k.login_url())
+
+    @app.get("/kite/callback", response_class=HTMLResponse)
+    def kite_callback(request_token: str = "", status: str = ""):
+        from pravin_kite import load_env, save_token
+        if status != "success" or not request_token:
+            return "<h3>Zerodha login was not completed.</h3>"
+        k = (kite_factory or _kite_noauth)()
+        sess = k.generate_session(request_token, api_secret=load_env().get("KITE_API_SECRET"))
+        save_token(sess["access_token"])
+        return "<h3>✅ Logged in to Zerodha for today. You can close this page.</h3>"
+
+    return app
+
+
+def _kite_noauth():
+    from kiteconnect import KiteConnect
+
+    from pravin_kite import load_env
+    return KiteConnect(api_key=load_env()["KITE_API_KEY"])
+
+
+def main(argv=None):
+    import argparse
+
+    import uvicorn
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--replay", action="store_true", help="play a demo day at speed (no Zerodha needed)")
+    ap.add_argument("--speed", type=float, default=60.0)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8000)
+    a = ap.parse_args(argv)
+    holder = {"engine": None}
+    app = create_app(lambda: holder["engine"])
+
+    from pravin_kite import load_env
+    has_kite = bool(load_env().get("KITE_API_KEY"))
+
+    @app.on_event("startup")
+    async def start():
+        if a.replay or not has_kite:                  # no Zerodha yet: the demo day keeps the desk alive
+            e, ticks = replay_engine(speed=a.speed)
+            holder["engine"] = e
+            asyncio.create_task(run_replay(e, ticks))
+        if not a.replay:                              # the scheduled jobs always run on the server
+            asyncio.create_task(live_supervisor(holder, provider="kite" if has_kite else "fixture", live=has_kite))
+    uvicorn.run(app, host=a.host, port=a.port)
+
+
+async def live_supervisor(holder: dict, provider: str = "kite", live: bool = True):
+    """Runs the scheduled jobs at exact minutes and (with Zerodha) starts the live feed once logged in."""
+    import subprocess
+    import sys
+
+    import pravin_notify as NT
+    from pravin_kite import load_env, load_token
+    from pravin_schedule import trading_calendar
+    cal, done, tg = trading_calendar(), set(), NT.from_env()
+    url = os.environ.get("VRIDDHI_URL", "")
+    while True:
+        now = datetime.now(IST)
+        for job in due_jobs(now, done, cal.is_session):
+            if job == "login":
+                if live and load_token() is None and tg:
+                    tg.notify(f"🔑 Log in to Zerodha for today: {url}/kite/login", loud=True, key=f"login-{now.date()}")
+            elif job == "live":
+                pass                                   # handled below, as soon as a token exists
+            else:
+                await asyncio.to_thread(subprocess.run, [sys.executable, "pravin_schedule.py", "run", job,
+                                                         "--provider", provider], cwd=ROOT)
+        market = live and cal.is_session(now.date()) and time(9, 10) <= now.time() < time(15, 31)
+        if market and holder["engine"] is None and load_token():
+            try:
+                e, routes = await asyncio.to_thread(live_engine, tg, True)
+                holder["engine"] = e
+                start_live_feed(e, routes, load_env()["KITE_API_KEY"], load_token())
+            except Exception as ex:
+                if tg:
+                    tg.notify(f"🛠 Live desk could not start: {str(ex)[:150]}", loud=False, key=f"livefail-{now:%Y%m%d%H}")
+        if live and not market and holder["engine"] is not None and holder["engine"].mode == "live" \
+                and now.time() >= time(15, 31):
+            holder["engine"] = None
+        await asyncio.sleep(20)
+
+
+if __name__ == "__main__":
+    main()

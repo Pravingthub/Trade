@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Vriddhi · Live desk</title>
+<style>
+:root{--bg:#0d1015;--panel:#141922;--panel2:#1a2029;--line:#252d39;--ink:#e7eaee;--muted:#9aa4b2;--dim:#6b7584;
+  --bull:#35c47c;--bull-t:#123826;--bear:#f0625a;--bear-t:#3b1615;--warn:#e8a33a;--warn-t:#3a2a10;--cpr:#5b8def;--cpr-t:#16233f;
+  color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){--bg:#f4f5f7;--panel:#fff;--panel2:#f7f8fa;--line:#e2e5ea;--ink:#16191d;
+  --muted:#5b6470;--dim:#8a93a0;--bull:#16834f;--bull-t:#e3f4ea;--bear:#c8352c;--bear-t:#fbe6e4;--warn:#a96a06;--warn-t:#fbf0dc;
+  --cpr:#2f62c9;--cpr-t:#e5edfb;color-scheme:light}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+.num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--panel);border-bottom:1px solid var(--line);
+  padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--panel)}
+.brand{font-weight:700;letter-spacing:.08em}
+.badge{font-size:11px;font-weight:700;letter-spacing:.06em;padding:3px 8px;border-radius:4px}
+.LIVE{background:var(--bull-t);color:var(--bull)}.REPLAY{background:var(--warn-t);color:var(--warn)}.IDLE{background:var(--panel2);color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--dim);margin-right:6px}
+.dot.ok{background:var(--bull)}.dot.bad{background:var(--bear)}
+.meta{color:var(--muted);font-size:12.5px}
+.ctl{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+button{font:inherit;font-size:12.5px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);border-radius:6px;padding:6px 10px;cursor:pointer}
+button.on{border-color:var(--cpr);color:var(--cpr)}
+main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px;grid-template-columns:repeat(12,minmax(0,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
+.c6{grid-column:span 6}.c4{grid-column:span 4}.c5{grid-column:span 5}.c3{grid-column:span 3}.c12{grid-column:span 12}
+@media (max-width:1100px){.c4,.c5,.c3{grid-column:span 6}}
+@media (max-width:760px){main>*{grid-column:span 12!important}header{padding:8px 12px}.ctl{margin-left:0}}
+.ph{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+.ph h2{margin:0;font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.pb{padding:12px 14px}
+.inst{cursor:pointer}.inst.sel{outline:2px solid var(--cpr);outline-offset:-2px}
+.px{font-size:30px;font-weight:600;transition:color .25s}
+.px.up{color:var(--bull)}.px.dn{color:var(--bear)}
+.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px dashed var(--line)}
+.row:last-child{border-bottom:0}
+.tag{font-size:11px;font-weight:700;letter-spacing:.04em;padding:2px 7px;border-radius:4px;white-space:nowrap}
+.bull{color:var(--bull)}.bear{color:var(--bear)}.warn{color:var(--warn)}.muted{color:var(--muted)}
+.t-bull{background:var(--bull-t);color:var(--bull)}.t-bear{background:var(--bear-t);color:var(--bear)}.t-warn{background:var(--warn-t);color:var(--warn)}
+.t-cpr{background:var(--cpr-t);color:var(--cpr)}.t-n{background:var(--panel2);color:var(--ink)}
+.ladder .lv{display:grid;grid-template-columns:1fr auto auto;gap:8px;padding:5px 8px;border-left:3px solid var(--line);margin:2px 0;border-radius:3px}
+.lv.res{border-left-color:var(--bear)}.lv.sup{border-left-color:var(--bull)}.lv.cpr{border-left-color:var(--cpr);background:var(--cpr-t)}
+.lv.now{border-left-color:var(--ink);background:var(--panel2);font-weight:600}
+.feed{list-style:none;margin:0;padding:0;max-height:560px;overflow:auto}
+.feed li{padding:9px 0;border-bottom:1px solid var(--line)}
+.feed .t{white-space:pre-wrap;font-size:13px}
+.feed .m{font-size:11.5px;color:var(--dim)}
+.feed .acts{margin-top:6px;display:flex;gap:6px}
+.of{display:flex;align-items:flex-end;gap:4px;height:70px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.of i{flex:1;display:block;border-radius:2px 2px 0 0;min-height:2px}
+.empty{color:var(--dim);font-size:13px;margin:4px 0}
+.hist li{font-size:12.5px;margin:3px 0}
+.flash{animation:fl 1.2s ease-out}@keyframes fl{from{background:var(--warn-t)}to{background:transparent}}
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">VRIDDHI · LIVE</span>
+  <span class="badge IDLE" id="mode">CONNECTING</span>
+  <span class="meta"><span class="dot" id="dot"></span><span id="conn">connecting…</span></span>
+  <span class="meta num" id="clock"></span>
+  <span class="meta" id="phase"></span>
+  <span class="ctl" id="ctl"></span>
+</header>
+<main>
+  <section class="card c12" id="banner" hidden></section>
+  <div class="c6" id="tiles" style="display:contents"></div>
+  <section class="card c4"><div class="ph"><h2 id="nowh">Now</h2><span class="tag t-n" id="stance">—</span></div><div class="pb" id="now"></div></section>
+  <section class="card c5"><div class="ph"><h2>Alerts</h2><span class="meta" id="acount"></span></div><div class="pb"><ul class="feed" id="feed"></ul></div></section>
+  <section class="card c3"><div class="ph"><h2>Order flow · 5-min delta</h2></div><div class="pb" id="of"></div></section>
+  <section class="card c6"><div class="ph"><h2>Derivatives</h2><span class="meta" id="dvsim"></span></div><div class="pb" id="dv"></div></section>
+  <section class="card c6"><div class="ph"><h2>Stance today</h2><span class="meta" id="guard"></span></div><div class="pb"><ul class="hist" id="hist" style="padding-left:18px;margin:0"></ul></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const f = (x, d = 2) => x == null ? "—" : Number(x).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
+const tm = s => s ? new Date(s).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata" }) : "";
+let S = null, sel = localStorage.getItem("vr-sel") || "NIFTY50", lastPx = {}, lastMsg = 0, seen = new Set();
+try { sel = localStorage.getItem("vr-sel") || "NIFTY50"; } catch (e) { sel = "NIFTY50"; }
+
+function render() {
+  if (!S) return;
+  const m = (S.mode || "idle").toUpperCase();
+  $("mode").className = "badge " + m;
+  $("mode").textContent = m === "REPLAY" ? `REPLAY · DEMO DAY ×${S.speed}${S.paused ? " · PAUSED" : ""}` : m;
+  $("clock").textContent = S.clock ? new Date(S.clock).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata" }) + " IST" : "";
+  $("phase").textContent = S.phase ? `${S.phase.phase}: ${S.phase.note}` : "";
+  $("ctl").innerHTML = S.mode === "replay"
+    ? `<button onclick="rc('${S.paused ? "resume" : "pause"}')">${S.paused ? "▶ Resume" : "⏸ Pause"}</button>` +
+      [30, 60, 120, 300].map(x => `<button class="${S.speed == x ? "on" : ""}" onclick="rc('speed',${x})">×${x}</button>`).join("") : "";
+  const b = $("banner");
+  if (S.mode === "replay") { b.hidden = false; b.innerHTML = `<div class="pb warn">Replay of a <b>demo</b> trading day through the real engine: prices are simulated, and the option chain is SIMULATED. With Zerodha connected this same screen runs on the live feed.</div>`; }
+  else if (S.mode === "idle") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed or not logged in to Zerodha yet. The live desk starts at 09:10 once you have logged in.</div>`; }
+  else b.hidden = true;
+  tiles(); now(); feed(); of(); dv(); hist();
+}
+
+function tiles() {
+  $("tiles").innerHTML = (S.instruments || []).map(i => {
+    const d = i.price != null && lastPx[i.iid] != null ? Math.sign(i.price - lastPx[i.iid]) : 0;
+    const cls = i.change == null ? "" : i.change >= 0 ? "bull" : "bear";
+    const vs = i.vs_cpr ? `<span class="tag ${i.vs_cpr === "above" ? "t-bull" : i.vs_cpr === "below" ? "t-bear" : "t-cpr"}">${i.vs_cpr} CPR</span>` : "";
+    return `<section class="card c6 inst ${i.iid === sel ? "sel" : ""}" onclick="pick('${i.iid}')"><div class="pb">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(i.name)}</b>${vs}</div>
+      <div class="px num ${d > 0 ? "up" : d < 0 ? "dn" : ""}">${f(i.price)}</div>
+      <div class="num ${cls}">${i.change == null ? "waiting for the first tick" : `${i.change >= 0 ? "+" : ""}${f(i.change)} (${i.change_pct >= 0 ? "+" : ""}${f(i.change_pct)}%)`}</div>
+      <div class="meta">CPR ${f(i.cpr_bottom)}–${f(i.cpr_top)} · stance <b>${esc(i.stance.replace(/_/g, " "))}</b>${i.stale ? ' · <span class="bear">FEED STALE</span>' : ""}</div>
+    </div></section>`;
+  }).join("");
+  (S.instruments || []).forEach(i => { if (i.price != null) lastPx[i.iid] = i.price; });
+}
+
+const cur = () => (S.instruments || []).find(i => i.iid === sel) || (S.instruments || [])[0];
+function pick(iid) { sel = iid; try { localStorage.setItem("vr-sel", iid); } catch (e) {} render(); }
+
+function now() {
+  const i = cur(); if (!i) { $("now").innerHTML = '<p class="empty">No instruments yet.</p>'; return; }
+  $("nowh").textContent = "Now · " + i.name;
+  const st = i.stance, sc = st === "LONG_BIAS" ? "t-bull" : st === "SHORT_BIAS" ? "t-bear" : st === "NEUTRAL" ? "t-n" : "t-warn";
+  $("stance").className = "tag " + sc; $("stance").textContent = st.replace(/_/g, " ");
+  const p = i.price;
+  const rows = [...i.levels];
+  if (p != null) rows.push({ name: "PRICE NOW", price: p, now: true });
+  rows.sort((a, b) => b.price - a.price);
+  const near = rows.filter(r => r.now || p == null || Math.abs(r.price - p) <= Math.max(...i.levels.map(l => Math.abs(l.price - p))) );
+  $("now").innerHTML = `<p style="margin:0 0 8px">${esc(i.stance_reason)}</p><div class="ladder">` + near.map(r => {
+    const cls = r.now ? "now" : r.name.startsWith("CPR") ? "cpr" : (p != null && r.price > p) ? "res" : "sup";
+    const dist = r.now || p == null ? "" : `${r.price - p >= 0 ? "+" : ""}${f(r.price - p, 0)} pts`;
+    return `<div class="lv ${cls}"><span>${esc(r.name)}</span><span class="num">${f(r.price)}</span><span class="num muted">${dist}</span></div>`;
+  }).join("") + `</div>`;
+}
+
+function feed() {
+  const a = S.alerts || [];
+  $("acount").textContent = a.length ? `${a.length} today` : "";
+  $("feed").innerHTML = a.length ? a.map(x => {
+    const fresh = !seen.has(x.id); seen.add(x.id);
+    const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝" }[x.kind] || "•";
+    const acts = x.kind === "setup" ? (x.status === "open"
+      ? `<div class="acts"><button onclick="act('${x.id}','took')">✅ I took it</button><button onclick="act('${x.id}','skip')">⏭ Skipped</button></div>`
+      : `<div class="m">Marked: ${esc(x.status)}</div>`) : "";
+    return `<li class="${fresh && lastMsg > 1 ? "flash" : ""}"><div class="m">${icon} ${tm(x.at)} · ${esc(x.iid)}</div><div class="t">${esc(x.text)}</div>${acts}</li>`;
+  }).join("") : '<li class="empty">No alerts yet. Stance changes, level crosses and setups appear here the moment they happen.</li>';
+}
+
+function of() {
+  const i = cur(), bars = (i && i.orderflow) || [];
+  if (!bars.length) { $("of").innerHTML = `<p class="empty">${i && i.iid === "BANKNIFTY" && S.mode === "replay" ? "The demo has futures ticks for NIFTY only." : "Waiting for futures ticks."}</p>`; return; }
+  const mx = Math.max(...bars.map(b => Math.abs(b.delta)), 1);
+  const last = bars[bars.length - 1];
+  $("of").innerHTML = `<div class="of">${bars.map(b => `<i title="${esc(b.start)} Δ ${f(b.delta, 0)}" style="height:${Math.max(4, 66 * Math.abs(b.delta) / mx)}px;background:var(${b.delta >= 0 ? "--bull" : "--bear"})"></i>`).join("")}</div>
+    <div class="row"><span class="muted">Last bar delta</span><span class="num ${last.delta >= 0 ? "bull" : "bear"}">${last.delta >= 0 ? "+" : ""}${f(last.delta, 0)}</span></div>
+    <div class="row"><span class="muted">Cumulative delta</span><span class="num ${last.cum_delta >= 0 ? "bull" : "bear"}">${f(last.cum_delta, 0)}</span></div>
+    <div class="row"><span class="muted">Book imbalance</span><span class="num">${last.imbalance == null ? "—" : f(last.imbalance * 100, 0) + "%"}</span></div>
+    <p class="empty" style="font-size:11.5px">Approximate delta from Kite snapshots. Context only until tested.</p>`;
+}
+
+function dv() {
+  const i = cur();
+  $("dvsim").innerHTML = S.derivs_simulated ? '<span class="tag t-warn">SIMULATED chain</span>' : "";
+  $("dv").innerHTML = i && i.derivs.length ? `<ul style="margin:0;padding-left:18px">${i.derivs.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : '<p class="empty">Option chain and positioning appear once the first snapshot has run.</p>';
+}
+
+function hist() {
+  const i = cur(), h = (i && i.stance_history) || [];
+  $("hist").innerHTML = h.length ? h.slice().reverse().map(x => `<li><span class="num muted">${tm(x.at)}</span> <b>${esc(x.new.replace(/_/g, " "))}</b>: ${esc(x.reason)}</li>`).join("") : '<li class="empty" style="list-style:none;margin-left:-18px">No stance changes yet today.</li>';
+  const g = S.guard || {};
+  $("guard").innerHTML = g.can_recommend === false ? `<span class="bear">Risk guard: ${esc((g.reasons || []).join("; "))}</span>` : "Risk guard: clear";
+}
+
+async function act(id, action) {
+  const r = await fetch(`/api/alerts/${id}/${action}`, { method: "POST" }).then(x => x.json()).catch(() => ({ message: "Could not reach the server." }));
+  alert(r.message);
+}
+async function rc(cmd, x) { await fetch(`/api/replay/${cmd}${x ? "?x=" + x : ""}`, { method: "POST" }); }
+
+function conn(ok, text) { $("dot").className = "dot " + (ok ? "ok" : "bad"); $("conn").textContent = text; }
+function tickAge() {
+  if (!S) return;
+  const age = S.tick_age_s;
+  if (S.mode === "live" && age != null && age > 90) conn(false, `no ticks for ${Math.round(age)} s`);
+}
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onmessage = ev => { S = JSON.parse(ev.data); lastMsg++; conn(true, "updating every second"); render(); tickAge(); };
+  ws.onclose = () => { conn(false, "reconnecting…"); setTimeout(connect, 2000); };
+  ws.onerror = () => ws.close();
+}
+connect();
+</script>
+</body>
+</html>
