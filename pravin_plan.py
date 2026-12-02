@@ -38,6 +38,14 @@ def build(inst: dict, brief: dict, global_summary: dict | None, guard: dict, ris
     trend_sid = "CPR-NARROW-OPEN" if narrow else "CPR-INSIDE-BREAK"
     st = {s["id"]: s for s in b["setups"]}
 
+    def opt_line(side):
+        ins = ((inst.get("options") or {}).get("sides") or {}).get(side, {}).get("instruction")
+        if not ins:
+            return OPTION_RULE if side == "long" else OPTION_RULE.replace("in-the-money", "in-the-money (PE)")
+        tail = {"ok": "", "illustration": " · illustration only (synthetic prices)",
+                "no_trade": " · fails the checks: see the option check"}.get(ins["status"], "")
+        return ins["headline"] + tail + ". Full instruction in Evidence → Option check."
+
     def case(side, when):
         c = _cand(cands, trend_sid, side) or _cand(cands, "CPR-INSIDE-BREAK", side)
         if not c:
@@ -49,7 +57,7 @@ def build(inst: dict, brief: dict, global_summary: dict | None, guard: dict, ris
                 "entry": f"{'buy' if side == 'long' else 'sell'} at the open of the next 5-minute candle",
                 "stop": f"index {_f(c['stop'])}", "target": f"index {_f(c['targets'][0])}",
                 "reward_risk": c["reward_risk"], "size": _size(c),
-                "option": OPTION_RULE.replace("CE", "CE") if side == "long" else OPTION_RULE.replace("in-the-money", "in-the-money (PE)"),
+                "option": opt_line(side),
                 "cancel_if": f"no trigger by 14:30, or a 5-minute close back {'below' if side == 'long' else 'above'} "
                              f"{_f(bot if side == 'long' else top)} before entry",
                 "exit": "stop, target, or 15:15, whichever comes first", "decision": c["decision"]}

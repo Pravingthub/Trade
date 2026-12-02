@@ -19,7 +19,7 @@ def test_broad_divergent_flat_and_missing():
 
 def test_weights_from_config_have_a_source():
     w = B.load_weights("NIFTY50")
-    assert w["weights"]["HDFCBANK"] == 10.38 and "factsheet" in w["source"]
+    assert w["weights"]["HDFCBANK"] == 11.09 and "factsheet, 30 Nov 2026" in w["source"]
 
 
 def test_changes_from_kite():

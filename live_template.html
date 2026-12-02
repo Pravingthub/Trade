@@ -28,8 +28,13 @@ button{font:inherit;font-size:12.5px;border:1px solid var(--line);background:var
 button.on{border-color:var(--cpr);color:var(--cpr)}
 main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px;grid-template-columns:repeat(12,minmax(0,1fr))}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
-.c6{grid-column:span 6}.c4{grid-column:span 4}.c5{grid-column:span 5}.c3{grid-column:span 3}.c12{grid-column:span 12}
-@media (max-width:1100px){.c4,.c5,.c3{grid-column:span 6}}
+.c8{grid-column:span 8}.c6{grid-column:span 6}.c4{grid-column:span 4}.c5{grid-column:span 5}.c3{grid-column:span 3}.c12{grid-column:span 12}
+@media (max-width:1100px){.c4,.c5,.c3{grid-column:span 6}.c8{grid-column:span 12}}
+.drow{display:grid;grid-template-columns:minmax(0,1.3fr) auto minmax(60px,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
+.drow:last-child{border-bottom:0}
+.bar{height:8px;border-radius:2px}
+.read{margin:0 0 8px;font-size:13px;padding:8px 10px;border-radius:5px;background:var(--panel2)}
+.read.warn{background:var(--warn-t);color:var(--warn)}
 @media (max-width:760px){main>*{grid-column:span 12!important}header{padding:8px 12px}.ctl{margin-left:0}}
 .ph{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
 .ph h2{margin:0;font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:600}
@@ -70,11 +75,13 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 <main>
   <section class="card c12" id="banner" hidden></section>
   <div class="c6" id="tiles" style="display:contents"></div>
+  <section class="card c8"><div class="ph"><h2 id="chh">Chart · 5-min</h2><span class="meta">updates every second · CPR band shaded</span></div><div class="pb" id="chart" style="padding:8px"></div></section>
   <section class="card c4"><div class="ph"><h2 id="nowh">Now</h2><span class="tag t-n" id="stance">—</span></div><div class="pb" id="now"></div></section>
-  <section class="card c5"><div class="ph"><h2>Alerts</h2><span class="meta" id="acount"></span></div><div class="pb"><ul class="feed" id="feed"></ul></div></section>
+  <section class="card c6"><div class="ph"><h2 id="drh">Drivers</h2><span class="meta" id="drsim"></span></div><div class="pb" id="drv"></div></section>
+  <section class="card c6"><div class="ph"><h2>Alerts</h2><span class="meta" id="acount"></span></div><div class="pb"><ul class="feed" id="feed"></ul></div></section>
   <section class="card c3"><div class="ph"><h2>Order flow · 5-min delta</h2></div><div class="pb" id="of"></div></section>
-  <section class="card c6"><div class="ph"><h2>Derivatives</h2><span class="meta" id="dvsim"></span></div><div class="pb" id="dv"></div></section>
-  <section class="card c6"><div class="ph"><h2>Stance today</h2><span class="meta" id="guard"></span></div><div class="pb"><ul class="hist" id="hist" style="padding-left:18px;margin:0"></ul></div></section>
+  <section class="card c5"><div class="ph"><h2>Derivatives</h2><span class="meta" id="dvsim"></span></div><div class="pb" id="dv"></div></section>
+  <section class="card c4"><div class="ph"><h2>Stance today</h2><span class="meta" id="guard"></span></div><div class="pb"><ul class="hist" id="hist" style="padding-left:18px;margin:0"></ul></div></section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -98,7 +105,7 @@ function render() {
   if (S.mode === "replay") { b.hidden = false; b.innerHTML = `<div class="pb warn">Replay of a <b>demo</b> trading day through the real engine: prices are simulated, and the option chain is SIMULATED. With Zerodha connected this same screen runs on the live feed.</div>`; }
   else if (S.mode === "idle") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed or not logged in to Zerodha yet. The live desk starts at 09:10 once you have logged in.</div>`; }
   else b.hidden = true;
-  tiles(); now(); feed(); of(); dv(); hist();
+  tiles(); chart(); now(); drivers(); feed(); of(); dv(); hist();
 }
 
 function tiles() {
@@ -129,11 +136,59 @@ function now() {
   if (p != null) rows.push({ name: "PRICE NOW", price: p, now: true });
   rows.sort((a, b) => b.price - a.price);
   const near = rows.filter(r => r.now || p == null || Math.abs(r.price - p) <= Math.max(...i.levels.map(l => Math.abs(l.price - p))) );
-  $("now").innerHTML = `<p style="margin:0 0 8px">${esc(i.stance_reason)}</p><div class="ladder">` + near.map(r => {
+  $("now").innerHTML = `<p style="margin:0 0 8px">${esc(i.stance_reason)}</p>${i.stance_cap ? `<p class="read warn" style="font-size:12px">${esc(i.stance_cap)}</p>` : ""}<div class="ladder">` + near.map(r => {
     const cls = r.now ? "now" : r.name.startsWith("CPR") ? "cpr" : (p != null && r.price > p) ? "res" : "sup";
     const dist = r.now || p == null ? "" : `${r.price - p >= 0 ? "+" : ""}${f(r.price - p, 0)} pts`;
     return `<div class="lv ${cls}"><span>${esc(r.name)}</span><span class="num">${f(r.price)}</span><span class="num muted">${dist}</span></div>`;
   }).join("") + `</div>`;
+}
+
+function chart() {
+  const i = cur(); if (!i || !i.chart) { $("chart").innerHTML = '<p class="empty">Waiting for the first candle.</p>'; return; }
+  $("chh").textContent = "Chart · " + i.name + " · 5-min";
+  const c = i.chart, bars = c.bars;
+  if (!bars.length) { $("chart").innerHTML = '<p class="empty">The first candle forms at 09:15.</p>'; return; }
+  const W = Math.max(320, $("chart").clientWidth - 16), H = W < 600 ? 260 : 340, padR = 92, padT = 8, padB = 18;
+  const near = c.lines.filter(l => { const lo = Math.min(...bars.map(b => b.l)), hi = Math.max(...bars.map(b => b.h)); return l.price >= lo - (hi - lo) * 0.6 && l.price <= hi + (hi - lo) * 0.6; });
+  const ys = bars.flatMap(b => [b.h, b.l]).concat(c.cpr, near.map(l => l.price));
+  let lo = Math.min(...ys), hi = Math.max(...ys); const pad = (hi - lo) * 0.04 || 1; lo -= pad; hi += pad;
+  const n = 75, bw = (W - padR) / n, y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
+  const css = k => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
+  const bull = css("--bull"), bear = css("--bear"), cpr = css("--cpr"), dim = css("--dim"), ink = css("--ink"), warn = css("--warn");
+  let g = `<rect x="0" y="${y(c.cpr[1])}" width="${W - padR}" height="${Math.max(1, y(c.cpr[0]) - y(c.cpr[1]))}" fill="${cpr}" opacity="0.18"/>`;
+  const placed = [];
+  for (const l of near.sort((a, b) => b.price - a.price)) {
+    const yy = y(l.price), col = l.oi ? warn : l.name.startsWith("CPR") || l.name === "Pivot" ? cpr : l.name.startsWith("R") || l.name === "PDH" ? bear : l.name.startsWith("S") || l.name === "PDL" ? bull : dim;
+    g += `<line x1="0" x2="${W - padR}" y1="${yy}" y2="${yy}" stroke="${col}" stroke-width="1" stroke-dasharray="${l.oi ? "2 3" : "5 4"}" opacity="0.8"/>`;
+    if (!placed.some(p => Math.abs(p - yy) < 12)) { placed.push(yy); g += `<text x="${W - padR + 6}" y="${yy + 4}" font-size="10.5" fill="${col}">${esc(l.name)} ${f(l.price, 0)}</text>`; }
+  }
+  bars.forEach((b, k) => {
+    const x = k * bw + bw / 2, col = b.c >= b.o ? bull : bear, top = y(Math.max(b.o, b.c)), h = Math.max(1, Math.abs(y(b.o) - y(b.c)));
+    g += `<line x1="${x}" x2="${x}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${col}"/><rect x="${x - bw * 0.35}" y="${top}" width="${bw * 0.7}" height="${h}" fill="${col}"${k === bars.length - 1 ? ' opacity="0.65"' : ""}/>`;
+  });
+  const last = bars[bars.length - 1], yl = y(last.c);
+  g += `<line x1="0" x2="${W - padR}" y1="${yl}" y2="${yl}" stroke="${ink}" stroke-width="0.8" opacity="0.6"/><rect x="${W - padR + 2}" y="${yl - 9}" width="${padR - 4}" height="18" rx="3" fill="${ink}"/><text x="${W - padR + 6}" y="${yl + 4}" font-size="11" font-weight="700" fill="${css("--bg")}">${f(last.c)}</text>`;
+  [0, Math.floor(bars.length / 2), bars.length - 1].forEach(k => { if (bars[k]) g += `<text x="${k * bw}" y="${H - 4}" font-size="10" fill="${dim}">${new Date(bars[k].t).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })}</text>`; });
+  $("chart").innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="5-minute candles with CPR and levels">${g}</svg>`;
+}
+
+function drivers() {
+  const i = cur(), d = i && i.drivers;
+  $("drh").textContent = "Drivers · " + (i ? i.name : "");
+  $("drsim").innerHTML = d && d.simulated ? '<span class="tag t-warn">SIMULATED constituents</span>' : (d && d.source ? esc(d.source) : "");
+  if (!d || !d.available) { $("drv").innerHTML = `<p class="empty">${esc((d && (d.read || d.reason)) || "Waiting for constituent prices.")}</p>`; return; }
+  const mx = Math.max(...d.rows.map(r => Math.abs(r.points)), 1);
+  const warnRead = /^(DIVERGENCE|NARROW)/.test(d.read);
+  const x = d.cross;
+  $("drv").innerHTML = `<p class="read ${warnRead ? "warn" : ""}">${esc(d.read)}</p>
+    ${d.rows.map(r => `<div class="drow"><span>${esc(r.name)} <span class="muted" style="font-size:11px">${f(r.weight, 1)}%</span></span>
+      <span class="num ${r.change_pct >= 0 ? "bull" : "bear"}">${r.change_pct >= 0 ? "+" : ""}${f(r.change_pct)}%</span>
+      <span><span class="bar" style="display:inline-block;width:${Math.max(2, 100 * Math.abs(r.points) / mx)}%;background:var(${r.points >= 0 ? "--bull" : "--bear"})"></span></span>
+      <span class="num ${r.points >= 0 ? "bull" : "bear"}">${r.points >= 0 ? "+" : ""}${f(r.points, 0)} pts</span></div>`).join("")}
+    <div class="row" style="margin-top:6px"><span class="muted">Top 10: up / down</span><span class="num">${d.up} / ${d.down} · ${d.heavy_points >= 0 ? "+" : ""}${f(d.heavy_points, 0)} of ${d.index_points >= 0 ? "+" : ""}${f(d.index_points, 0)} pts</span></div>
+    ${x ? `<div class="row"><span class="muted">Cross-index</span><span class="${x.agree ? "bull" : x.self && x.other_side && x.self !== x.other_side && !x.self.includes("inside") && !x.other_side.includes("inside") ? "warn" : ""}" style="text-align:right">${esc(x.text)}</span></div>` : ""}
+    <div class="row"><span class="muted">Futures premium</span><span class="num">${d.basis == null ? "—" : (d.basis >= 0 ? "+" : "") + f(d.basis) + " pts"}</span></div>
+    <div class="row"><span class="muted">India VIX</span><span class="num">${d.vix == null ? (S.mode === "replay" ? "not in the demo" : "—") : f(d.vix)}</span></div>`;
 }
 
 function feed() {
@@ -141,7 +196,7 @@ function feed() {
   $("acount").textContent = a.length ? `${a.length} today` : "";
   $("feed").innerHTML = a.length ? a.map(x => {
     const fresh = !seen.has(x.id); seen.add(x.id);
-    const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝" }[x.kind] || "•";
+    const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝", driver: "⚖️" }[x.kind] || "•";
     const acts = x.kind === "setup" ? (x.status === "open"
       ? `<div class="acts"><button onclick="act('${x.id}','took')">✅ I took it</button><button onclick="act('${x.id}','skip')">⏭ Skipped</button></div>`
       : `<div class="m">Marked: ${esc(x.status)}</div>`) : "";
@@ -192,6 +247,7 @@ function connect() {
   ws.onclose = () => { conn(false, "reconnecting…"); setTimeout(connect, 2000); };
   ws.onerror = () => ws.close();
 }
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 connect();
 </script>
 </body>

@@ -33,6 +33,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import pravin_backtest as B
+import pravin_drivers as DR
 import pravin_ticks as T
 from pravin_live import Alert, Watcher, enrich_setup
 from pravin_quant import IST, DailyGuard, RiskPolicy
@@ -106,6 +107,10 @@ class Engine:
     futures: dict[str, str] = field(default_factory=dict)      # futures name -> index iid
     derivs_fn: object = None                          # () -> derivs state dict
     recorder: object = None                           # live: pravin_ticks.Recorder
+    drivers: DR.Drivers = field(default_factory=DR.Drivers)
+    fut_last: dict = field(default_factory=dict)      # index iid -> latest futures price
+    vix: float | None = None
+    _drv_checked: dict = field(default_factory=dict)
     speed: float = 1.0
     paused: bool = False
     clock: datetime | None = None
@@ -127,12 +132,39 @@ class Engine:
                 p["open"] = px
             p.update(price=px, ts=ts.isoformat())
             out = [self._alert(w, a) for a in w.on_tick(ts, px)]
+            last = self._drv_checked.get(iid)
+            if last is None or (ts - last).total_seconds() >= 30:
+                self._drv_checked[iid] = ts
+                v = self._drv_view(iid)
+                for k, text in self.drivers.alerts(iid, w.name, v, ts):
+                    out.append(self._alert(w, Alert(f"driver-{iid}-{k}-{ts:%H%M}", "driver", text, ts)))
             self.version += 1
             return out
+
+    def stock(self, symbol: str, price: float, prev_close: float | None = None) -> None:
+        with self.lock:
+            self.drivers.stock_tick(symbol, price, prev_close)
+
+    def _vs_cpr(self, iid: str) -> str | None:
+        w, px = self.watchers.get(iid), (self.prices.get(iid) or {}).get("price")
+        if w is None or px is None:
+            return None
+        c = w.ctx.cpr
+        return "above" if px > c.top else "below" if px < c.bottom else "inside"
+
+    def _drv_view(self, iid: str) -> dict:
+        w = self.watchers[iid]
+        other = next((o for o in self.watchers if o != iid), None)
+        cross = ({"self_vs_cpr": self._vs_cpr(iid), "other_vs_cpr": self._vs_cpr(other),
+                  "other_name": self.watchers[other].name} if other else None)
+        return self.drivers.view(iid, (self.prices.get(iid) or {}).get("price"), float(w.ctx.prev["close"]), cross,
+                                 self.fut_last.get(iid), self.vix)
 
     def fut_tick(self, name: str, tick: dict) -> None:
         with self.lock:
             self.of_rows[name].append(T.flatten(tick))
+            if name in self.futures and tick.get("last_price"):
+                self.fut_last[self.futures[name]] = float(tick["last_price"])
             if self.recorder is not None:
                 try:
                     self.recorder.write(name, tick)
@@ -146,6 +178,9 @@ class Engine:
     def _alert(self, w: Watcher, a: Alert) -> AlertRec:
         if a.kind == "setup":
             a = enrich_setup(a, w.iid, a.at, (self.derivs_fn() if self.derivs_fn else {}) or {}, self._of_bars(w.iid))
+            dl = self.drivers.line(self._drv_view(w.iid))
+            if dl:
+                a.text += "\n• " + dl
         aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
         rec = AlertRec(aid, a.kind, a.text, a.at.isoformat(), w.iid, a.data, "open" if a.kind == "setup" else None)
         self.alerts.appendleft(rec)
@@ -188,6 +223,29 @@ class Engine:
                 return "Logged as skipped."
             return "Unknown action."
 
+    @staticmethod
+    def _cap_note(w) -> str | None:
+        used = sum(1 for c in w.stance.history if c.new not in ("STAND_ASIDE", "DONE_FOR_DAY"))
+        if used >= w.stance.max_changes and w.stance.stance not in ("DONE_FOR_DAY",):
+            return (f"Stance changes used up for today ({used} of {w.stance.max_changes}): the stance is frozen to "
+                    "stop flip-flopping. No new bias until tomorrow; protective changes (stand aside, done) still apply.")
+        return None
+
+    def _chart(self, iid: str, derivs: dict) -> dict:
+        w = self.watchers[iid]
+        bars = list(w.builder.done[-75:]) + ([w.builder.cur] if w.builder.cur else [])
+        c = w.ctx.cpr
+        lines = [{"name": k, "price": float(v)} for k, v in w.levels.items()]
+        lines.append({"name": "Pivot", "price": float(c.pivot)})
+        ch = ((derivs.get("indices") or {}).get(iid) or {}).get("chain") or {}
+        if ch.get("available"):
+            if ch.get("resistance"):
+                lines.append({"name": "Call wall", "price": float(ch["resistance"][0]["strike"]), "oi": True})
+            if ch.get("support"):
+                lines.append({"name": "Put wall", "price": float(ch["support"][0]["strike"]), "oi": True})
+        return {"bars": [{"t": b["ts"].isoformat(), "o": b["open"], "h": b["high"], "l": b["low"], "c": b["close"]}
+                         for b in bars], "cpr": [float(c.bottom), float(c.top)], "lines": lines}
+
     def state(self) -> dict:
         import pravin_market as M
         import pravin_session as S
@@ -208,9 +266,11 @@ class Engine:
                              "open": p.get("open"), "cpr_top": float(c.top), "cpr_bottom": float(c.bottom),
                              "vs_cpr": None if px is None else ("above" if px > c.top else "below" if px < c.bottom else "inside"),
                              "stance": w.stance.stance, "stance_reason": last_stance.reason if last_stance else "Waiting for the open.",
+                             "stance_cap": self._cap_note(w),
                              "stance_history": [{"at": h.at, "new": h.new, "reason": h.reason} for h in w.stance.history][-8:],
                              "levels": lv, "stale": w.stale, "derivs": M.summary_lines(derivs, iid),
-                             "orderflow": self._of_bars(iid)[-8:]})
+                             "orderflow": self._of_bars(iid)[-8:], "drivers": self._drv_view(iid),
+                             "chart": self._chart(iid, derivs)})
             age = (datetime.now(IST) - self.last_real_tick).total_seconds() if self.last_real_tick else None
             g = next(iter(self.watchers.values())).guard.status(now) if self.watchers else {}
             return {"mode": self.mode, "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
@@ -251,7 +311,20 @@ def replay_engine(day: date | None = None, speed: float = 60.0) -> tuple[Engine,
         return cache[key]
     e = Engine(watchers, "replay", con=J.connect(":memory:"), policy=policy, futures={"NIFTYFUT": "NIFTY50"},
                derivs_fn=derivs, speed=speed)
-    return e, list(replay_stream(bars))
+    e.drivers.simulated = True
+    ticks = list(replay_stream(bars))
+    paths = {iid: [(ts, px) for ts, i, px, _ in ticks if i == iid] for iid in ("NIFTY50", "BANKNIFTY")}
+    bank = set(e.drivers.indices["BANKNIFTY"]["weights"])
+    extra = []
+    for iid, syms in (("BANKNIFTY", sorted(bank)), ("NIFTY50", sorted(set(e.drivers.indices["NIFTY50"]["weights"]) - bank))):
+        prev = float(watchers[iid].ctx.prev["close"])
+        sim = DR.simulated_constituents(paths[iid], prev, syms, seed=7 if iid == "BANKNIFTY" else 9,
+                                        diverge="HDFCBANK" if iid == "BANKNIFTY" else None)
+        for sym, d in sim.items():
+            e.stock(sym, d["prev"], d["prev"])
+            extra += [(ts, "STK:" + sym, px, 0.0) for k, (ts, px) in enumerate(d["path"]) if k % 2 == 0]
+    ticks = sorted(ticks + extra, key=lambda t: t[0])
+    return e, ticks
 
 
 async def run_replay(e: Engine, ticks: list, tick_seconds: float = 30.0, loop_forever: bool = True):
@@ -261,6 +334,9 @@ async def run_replay(e: Engine, ticks: list, tick_seconds: float = 30.0, loop_fo
         for ts, iid, px, vol in ticks:
             while e.paused:
                 await asyncio.sleep(0.2)
+            if iid.startswith("STK:"):
+                e.stock(iid[4:], px)
+                continue                                                # constituents ride along in the same time slot
             if iid in e.futures:
                 e.fut_tick(iid, fake_depth_tick(ts, px, vol, prev.get(iid)))
                 prev[iid] = px
@@ -273,7 +349,7 @@ async def run_replay(e: Engine, ticks: list, tick_seconds: float = 30.0, loop_fo
         fresh, ticks2 = replay_engine(speed=e.speed)
         with e.lock:
             e.watchers, e.alerts, e.of_rows, e.prices = fresh.watchers, fresh.alerts, fresh.of_rows, fresh.prices
-            e.derivs_fn = fresh.derivs_fn
+            e.derivs_fn, e.drivers, e.fut_last, e._drv_checked = fresh.derivs_fn, fresh.drivers, fresh.fut_last, {}
         ticks = ticks2
 
 
@@ -306,6 +382,13 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
             routes[int(f["instrument_token"])] = ("future", u["name"] + "FUT")
     e = Engine(watchers, "live", con=con, policy=policy, tg=tg, paper=paper, futures=futures, derivs_fn=M.load,
                recorder=T.Recorder())
+    nse = kite.instruments("NSE")
+    wanted = set(e.drivers.symbols())
+    for row in nse:
+        if row.get("tradingsymbol") in wanted and row.get("instrument_type") == "EQ":
+            routes[int(row["instrument_token"])] = ("stock", row["tradingsymbol"])
+        elif row.get("tradingsymbol") == "INDIA VIX":
+            routes[int(row["instrument_token"])] = ("vix", "INDIA VIX")
     e.kite = kite
     return e, routes
 
@@ -324,12 +407,19 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
                 e.price(name, now, float(t["last_price"]))
             elif kind == "future":
                 e.fut_tick(name, t)
+            elif kind == "stock":
+                e.stock(name, float(t["last_price"]), (t.get("ohlc") or {}).get("close"))
+            elif kind == "vix":
+                e.vix = float(t["last_price"])
 
     def on_connect(ws, response):
         idx = [k for k, v in routes.items() if v[0] == "index"]
         fut = [k for k, v in routes.items() if v[0] == "future"]
-        ws.subscribe(idx + fut)
+        quote = [k for k, v in routes.items() if v[0] in ("stock", "vix")]      # quote mode carries the previous close
+        ws.subscribe(idx + fut + quote)
         ws.set_mode(ws.MODE_LTP, idx)
+        if quote:
+            ws.set_mode(ws.MODE_QUOTE, quote)
         if fut:
             ws.set_mode(ws.MODE_FULL, fut)
 
@@ -410,7 +500,7 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
     @app.get("/api/state")
     def state():
         e = get_engine()
-        return JSONResponse(e.state() if e else {"mode": "idle"})
+        return JSONResponse(json.loads(json.dumps(e.state() if e else {"mode": "idle"}, default=float)))
 
     @app.post("/api/alerts/{aid}/{action}")
     def act(aid: str, action: str):
@@ -439,7 +529,7 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         try:
             while True:
                 e = get_engine()
-                await sock.send_text(json.dumps(e.state() if e else {"mode": "idle"}, default=str))
+                await sock.send_text(json.dumps(e.state() if e else {"mode": "idle"}, default=float))
                 await asyncio.sleep(1)
         except (WebSocketDisconnect, RuntimeError):
             return

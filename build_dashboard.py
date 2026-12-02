@@ -83,47 +83,96 @@ def verdict(inst: dict, brief: dict, prov: dict, guard: dict) -> dict:
     return {"call": call, "why": why, "gates": g}
 
 
-def option_check(service, iid: str, inst: dict, as_of: date, cfg: dict, policy, store_meta: dict | None = None) -> dict | None:
-    """Illustrative strike check for a long above the CPR top. The chain is
-    SYNTHETIC (priced by the model at an assumed IV) until a live chain exists,
-    so the result can only ever be an illustration."""
+HOLD_RULE = ("Hold until the target or the stop, at most {mins} minutes after entry (time decay eats the premium after "
+             "that), never past 15:15; on expiry day exit by 13:30.")
+
+
+def plan_candidate(cands: list[dict], narrow: bool, side: str) -> dict | None:
+    """The same candidate the Today plan shows for this side (keeps the two panels consistent)."""
+    first = "CPR-NARROW-OPEN" if narrow else "CPR-INSIDE-BREAK"
+    for sid in (first, "CPR-INSIDE-BREAK"):
+        c = next((x for x in cands if x["strategy_id"] == sid and x["direction"] == side), None)
+        if c:
+            return c
+    return None
+
+
+def option_instruction(o: dict, underlying: str, side: str, mins: int) -> dict:
+    """One plain answer: what to buy, how many, when, exits in index and premium, and how long to hold."""
+    rows, p = o["rows"], o["plan"]
+    kind = "CE" if side == "long" else "PE"
+    word = "above" if side == "long" else "below"
+    pick = next((r for r in rows if r["eligible"]), None)
+    shown = pick or next((r for r in rows if r.get("delta") is not None and 0.5 <= abs(r["delta"]) <= 0.7), None)
+    exp = datetime.fromisoformat(p["expiry"]).strftime("%a %d %b")
+    if shown is None:
+        return {"status": "none", "headline": f"No {kind} contract could be priced.", "lines": []}
+    size = (f"{pick['lots']} lot{'s' if pick['lots'] != 1 else ''} (risk ≈ ₹{pick['rupee_risk']:,.0f})" if pick else
+            (f"1 lot = {p['lot']} units" if p.get("lot") else "lot size from Kite (unverified now)"))
+    head = f"BUY {underlying} {shown['strike']:,.0f} {kind} ({exp} expiry) · {size}"
+    lines = [f"When: a 5-minute candle closes {word} {p['entry']:,.2f} after 09:30; buy at the next candle's open "
+             f"(premium about ₹{shown['ask']:,.2f}).",
+             f"Exit: index stop {p['stop']:,.2f} (premium about ₹{shown['premium_at_stop']:,.2f}) or index target "
+             f"{p['target']:,.2f} (about ₹{shown['premium_at_target']:,.2f}), whichever comes first.",
+             HOLD_RULE.format(mins=mins),
+             f"Reward:risk after decay and charges: 1 : {shown['option_rr']:.2f} (the index plan is 1 : {p['underlying_rr']:.2f})."]
+    if pick:
+        status, verdict = "ok", "Passes every check."
+    elif o["status"] == "illustration":
+        status = "illustration"
+        fails = [r for r in shown["reasons"] if not r.startswith("synthetic")]
+        verdict = ("ILLUSTRATION ONLY: synthetic prices. " +
+                   (f"Even so, this would NOT pass: {fails[0]}." if fails else "With live prices it would be checked again."))
+    else:
+        status = "no_trade"
+        verdict = f"NO OPTION TRADE: {shown['reasons'][0]}."
+    return {"status": status, "headline": head, "verdict": verdict, "lines": lines, "strike": shown["strike"], "kind": kind}
+
+
+def option_check(service, iid: str, inst: dict, as_of: date, cfg: dict, policy, store_meta: dict | None = None,
+                 cands: list[dict] | None = None) -> dict | None:
+    """Prices the option for the SAME trade the Today plan shows, both sides (CE for the long case,
+    PE for the short case), and turns it into one instruction per side."""
     import pravin_config as PC
     import pravin_options as O
     con = PC.contract(iid, cfg, store_meta)
-    if con is None or inst.get("error"):
+    if con is None or inst.get("error") or not cands:
         return None
-    spot = inst["last_close"]
-    c = inst["cpr"]["day"]
-    entry = max(c["top"], spot)
-    target = inst["floor"]["r1"]
-    stop = min(c["bottom"], entry - 0.25 * inst["atr14"])       # never tighter than a quarter of the daily ATR
-    if target <= entry or stop >= entry:
-        return None
+    narrow = inst["cpr"]["day"]["width_label"] == "narrow"
+    mins = cfg.get("options_model", {}).get("max_hold_minutes", 90)
     expiry = PC.next_expiry(con.expiry_rule, as_of, service.cal.is_session)
-    now = datetime.combine(as_of, datetime.min.time(), IST).replace(hour=9, minute=20)
+    now = datetime.combine(as_of, datetime.min.time(), IST).replace(hour=9, minute=35)
     T = O.year_fraction(now, expiry)
     iv, r = 0.13, cfg["options_model"]["risk_free_rate"]
-    chain = []
-    for k in range(-6, 7):
-        K = round(entry / con.strike_step) * con.strike_step + k * con.strike_step
-        mid = O.bs_price(entry, K, T, r, iv, 0, "CE")
-        half = max(mid * 0.006, 0.05)
-        chain.append({"strike": K, "type": "CE", "bid": round(mid - half, 2), "ask": round(mid + half, 2), "oi": 1_000_000})
-    res = O.evaluate_chain(chain, spot=entry, direction=1, target=target, stop=stop, minutes=90, now=now, expiry=expiry,
-                           lot_size=con.lot_size, policy=policy, chain_time=now, r=r, source="synthetic",
-                           iv_shock=cfg["options_model"]["iv_shock_points"] / 100, strike_step=con.strike_step,
-                           is_session=service.cal.is_session)
-    plan_rr = (target - entry) / (entry - stop)
-    for row in res["candidates"]:
-        row["be_points"] = None if row["breakeven_underlying"] is None else row["breakeven_underlying"] - entry
-    return {"plan": {"entry": entry, "target": target, "stop": stop, "underlying_rr": plan_rr, "expiry": expiry.isoformat(),
-                     "expiry_rule": con.expiry_rule, "lot": con.lot_size, "lot_verified": con.lot_verified,
-                     "iv_assumed": iv, "minutes": 90,
-                     "rule": "long above CPR top, target R1, stop at the CPR bottom or 0.25×ATR below entry, whichever is wider"},
-            "source": "SYNTHETIC", "model": res.get("model"), "status": res["status"],
-            "reason": (f"the plan itself offers only 1 : {plan_rr:.2f} on the index, below the 1 : {policy.min_reward_risk:g} "
-                       "minimum; no strike can fix that") if plan_rr < policy.min_reward_risk else res.get("reason"),
-            "warnings": res.get("warnings", []), "rows": res["candidates"][:9]}
+    cost_lot = con.lot_size or cfg["contracts"][iid].get("cost_lot_assumed")
+    out = {"source": "SYNTHETIC", "expiry": expiry.isoformat(), "expiry_rule": con.expiry_rule, "lot": con.lot_size,
+           "lot_verified": con.lot_verified, "cost_lot": cost_lot, "iv_assumed": iv, "minutes": mins, "sides": {}}
+    name = {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, iid)
+    for side, d, kind in (("long", 1, "CE"), ("short", -1, "PE")):
+        c = plan_candidate(cands, narrow, side)
+        if not c or not c.get("targets"):
+            continue
+        entry, stop, target = float(c["entry_level"]), float(c["stop"]), float(c["targets"][0])
+        chain = []
+        for k in range(-6, 7):
+            K = round(entry / con.strike_step) * con.strike_step + k * con.strike_step
+            mid = O.bs_price(entry, K, T, r, iv, 0, kind)
+            half = max(mid * 0.006, 0.05)
+            chain.append({"strike": K, "type": kind, "bid": round(mid - half, 2), "ask": round(mid + half, 2), "oi": 1_000_000})
+        res = O.evaluate_chain(chain, spot=entry, direction=d, target=target, stop=stop, minutes=mins, now=now, expiry=expiry,
+                               lot_size=con.lot_size, policy=policy, chain_time=now, r=r, source="synthetic",
+                               iv_shock=cfg["options_model"]["iv_shock_points"] / 100, strike_step=con.strike_step,
+                               is_session=service.cal.is_session, cost_lot=cost_lot)
+        rows = sorted(res["candidates"], key=lambda x: x["strike"])
+        for row in rows:
+            row["be_points"] = None if row["breakeven_underlying"] is None else (row["breakeven_underlying"] - entry) * d
+        side_out = {"plan": {"entry": entry, "stop": stop, "target": target, "underlying_rr": c["reward_risk"],
+                             "setup": c["strategy_id"], "expiry": expiry.isoformat(), "lot": con.lot_size},
+                    "status": res["status"], "reason": res.get("reason"), "warnings": res.get("warnings", []),
+                    "model": res.get("model"), "rows": rows}
+        side_out["instruction"] = option_instruction(side_out, name, side, mins)
+        out["sides"][side] = side_out
+    return out or None
 
 
 def demo_derivs(s, instruments: list[dict], as_of) -> dict:
@@ -220,7 +269,7 @@ def build(out: Path, provider: str = "fixture", news_db: Path | None = None, jou
                 "cpr": cprs, "pivots": pivs,
                 "history": s.cpr_history(i, 40, as_of), "indicators": ind, "session": s.session_levels(i, as_of),
                 "mtf": mtf, "posture": posture(b, ind, mtf), "verdict": verdict(b, brief, prov, guard),
-                "options": option_check(s, i, b, as_of, cfg, policy, store_meta),
+                "options": option_check(s, i, b, as_of, cfg, policy, store_meta, [c.to_dict() for c in cands]),
             })
         if entry.get("verdict") and i in ("NIFTY50", "BANKNIFTY"):
             import pravin_global as GL

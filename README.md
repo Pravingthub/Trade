@@ -24,6 +24,7 @@ You decide and you execute in Kite.
 | Heavyweights | `pravin_breadth.py` | Whether the index move is broad or carried by HDFC Bank, ICICI Bank, Reliance, Airtel, L&T (weights from NSE's factsheet) |
 | Order flow | `pravin_ticks.py` | Records futures ticks from day one; approximate delta, cumulative delta, book imbalance; "buyers behind the breakout?" on alerts |
 | FII positioning | `pravin_participants.py` | NSE participant-wise OI: FII index-futures long %, day-on-day change, net index options |
+| Live drivers | `pravin_drivers.py` | What is moving the index, every tick: top-10 constituents' live change and contribution in points (NSE factsheet weights, 30 Nov 2026), broad vs narrow vs divergence, NIFTY vs BANKNIFTY, futures premium, India VIX. Alerts only when a situation starts (about 4 a day in the replay) |
 | Live server | `pravin_server.py` | The always-on cloud process: live desk updating every second (WebSocket), setup/stance/level alerts with I-took-it/Skipped buttons, Zerodha login from your phone, every scheduled job at the exact minute. Replay mode plays a demo day at speed. See DEPLOY.md |
 | Market jobs | `pravin_market.py` | Runs all of the above against Kite/NSE into data/derivs.json: snapshot (every 3 min live), close 15:35, pre-open 09:09, evening 19:00 |
 | Stock screen | `pravin_screen.py` | Every evening: all NSE stocks → tradable ones (price and turnover filters) → the best 3–5 for tomorrow, each with triggers and a size that fits your risk; stock options only when one lot fits |
@@ -89,7 +90,7 @@ cd Trade                                   # your project folder
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp env.example .env                        # then open .env and fill in your keys
-pytest -q                                  # should say 363 passed
+pytest -q                                  # should say 373 passed
 ```
 
 1. **Kite Connect**: create an app at developers.kite.trade (paid "Connect" plan; check the current price there).

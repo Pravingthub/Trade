@@ -66,6 +66,8 @@ def calendar_status(path: Path, as_of: date, max_review_age_days: int = 7) -> di
 
 
 READINGS = [   # (keyword in the event name, how to read the outcome for Indian equities)
+    ("jobs report", "Stronger US jobs than expected → US rates stay high → mildly bad ↓ for India (foreign selling); "
+                    "weaker → mildly good ↑. Released in the Indian evening: it moves the next session's open."),
     ("cpi", "Direction depends on the number. Higher inflation than expected → bad for markets ↓ (more rate hikes likely); "
             "lower → good ↑; in line → usually little reaction."),
     ("inflation", "Direction depends on the number. Higher than expected → bad ↓; lower → good ↑."),

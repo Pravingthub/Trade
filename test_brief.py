@@ -193,3 +193,13 @@ def test_events_explain_how_to_read_the_outcome():
     assert "Minutes" in P.event_reading("FOMC minutes of the 27-28 Oct meeting")
     assert "US rate cut" in P.event_reading("FOMC rate decision and projections")
     assert "wait for the release" in P.event_reading("Something else")
+
+
+def test_jobs_report_reading_and_calendar_is_current():
+    from datetime import date
+    assert "Stronger US jobs" in P.event_reading("US jobs report for November 2026 (8:30 AM ET)")
+    st = P.calendar_status(P.ROOT / "events.csv", date(2026, 12, 2))
+    assert st["checked"] and st["unverified_rows"] == 0
+    from pravin_schedule import trading_calendar
+    ev = P.load_events(P.ROOT / "events.csv", date(2026, 12, 2), 7, is_session=trading_calendar().is_session)
+    assert any("jobs report" in e["event"] and e["affects_session"] == "2026-12-07" for e in ev)   # Fri evening -> Mon

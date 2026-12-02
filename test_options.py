@@ -157,3 +157,17 @@ def test_rr_is_net_of_charges_and_iv_shock():
     assert c["charges_per_unit"] > 0
     assert c["target"]["iv_down"] < c["target"]["base"] < c["target"]["iv_up"]
     assert c["option_rr"] <= c["rr_net_base"]                              # conservative figure is the worse one
+
+
+def test_charges_are_spread_over_a_lot_when_the_lot_is_unknown():
+    from datetime import date, datetime
+
+    import pravin_options as O
+    from pravin_quant import IST, RiskPolicy
+    now = datetime(2026, 12, 2, 9, 35, tzinfo=IST)
+    chain = [{"strike": 25000, "type": "CE", "bid": 199.0, "ask": 201.0, "oi": 1e6}]
+    kw = dict(spot=25000, direction=1, target=25200, stop=24900, minutes=90, now=now, expiry=date(2026, 12, 8),
+              lot_size=None, policy=RiskPolicy(capital=100_000), chain_time=now, source="synthetic")
+    one = O.evaluate_chain(chain, **kw)["candidates"][0]["charges_per_unit"]
+    lot = O.evaluate_chain(chain, cost_lot=65, **kw)["candidates"][0]["charges_per_unit"]
+    assert lot < one / 10 and lot < 5

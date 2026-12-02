@@ -20,7 +20,9 @@ def test_bar_path_hits_all_four_prices():
 def day():
     e, ticks = PS.replay_engine()
     for ts, iid, px, vol in ticks:
-        if iid in e.futures:
+        if iid.startswith("STK:"):
+            e.stock(iid[4:], px)
+        elif iid in e.futures:
             e.fut_tick(iid, PS.fake_depth_tick(ts, px, vol, None))
         else:
             e.price(iid, ts, px)
@@ -30,7 +32,9 @@ def day():
 def test_replay_stream_is_time_ordered_and_complete(day):
     _, ticks = day
     ts = [t[0] for t in ticks]
-    assert ts == sorted(ts) and {t[1] for t in ticks} == {"NIFTY50", "BANKNIFTY", "NIFTYFUT"}
+    names = {t[1] for t in ticks}
+    assert ts == sorted(ts) and {"NIFTY50", "BANKNIFTY", "NIFTYFUT"} <= names
+    assert {n for n in names if n.startswith("STK:")} >= {"STK:HDFCBANK", "STK:ICICIBANK", "STK:RELIANCE"}
     assert ts[0].time().strftime("%H:%M") == "09:15"
 
 
@@ -109,3 +113,25 @@ def test_scheduler_runs_each_job_once_at_its_minute():
     assert PS.due_jobs(at(5, 10, 0), done, cal.is_session) == ["weekly"]   # Saturday
     assert PS.due_jobs(at(6, 8, 50), done, cal.is_session) == []           # Sunday: nothing
     assert "brief" in PS.due_jobs(at(2, 8, 50), done, cal.is_session)
+
+
+def test_drivers_chart_and_quiet_alerts_over_a_full_day(day):
+    e, _ = day
+    s = e.state()
+    b = next(i for i in s["instruments"] if i["iid"] == "BANKNIFTY")
+    assert b["drivers"]["available"] and b["drivers"]["simulated"] and len(b["drivers"]["rows"]) == 10
+    assert b["chart"]["bars"] and b["chart"]["cpr"][0] <= b["chart"]["cpr"][1]
+    assert {"CPR top", "PDH", "Pivot"} <= {l["name"] for l in b["chart"]["lines"]}
+    drivers = [a for a in s["alerts"] if a["kind"] == "driver"]
+    assert 1 <= len(drivers) <= 8                                    # signal, not noise
+    import json
+    json.dumps(s)                                                    # plain numbers only: the API must serialise
+
+
+def test_setup_alert_carries_a_drivers_line(day):
+    e, _ = day
+    w = e.watchers["BANKNIFTY"]
+    a = Alert("drv-setup", "setup", "NIFTY BANK: test", datetime(2026, 11, 30, 11, 0, tzinfo=IST),
+              {"instrument": "BANKNIFTY", "side": "long", "entry": 1.0, "stop": 0.5, "target": 2.0, "qty": 30,
+               "setup": "CPR-NARROW-OPEN", "validated": False})
+    assert "Drivers:" in e._alert(w, a).text

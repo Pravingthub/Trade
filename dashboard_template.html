@@ -249,8 +249,8 @@ footer b{color:var(--muted);font-weight:500}
   <section class="p c4"><div class="ph"><h2>Signals</h2><span class="aside">descriptive, not forecasts</span></div><div class="pb" id="posture"></div></section>
   <section class="p c4"><div class="ph"><h2>Setups</h2><span class="aside">gate: backtest</span></div><div class="pb scroll" id="setups"></div></section>
   <section class="p c12"><div class="ph"><h2>Trade candidates</h2><span class="aside">no scores: nothing is calibrated yet · every gate must pass</span></div><div class="pb" id="cands"></div></section>
-  <section class="p c7"><div class="ph"><h2>Option strike check</h2><span class="aside" id="optaside"></span></div><div class="pb scroll" id="opts"></div></section>
-  <section class="p c5"><div class="ph"><h2>Timeframes &amp; indicators</h2></div><div class="pb scroll" id="mtf"></div></section>
+  <section class="p c12"><div class="ph"><h2>Option check · what to buy, when, and until when</h2><span class="aside" id="optaside"></span></div><div class="pb scroll" id="opts"></div></section>
+  <section class="p c12"><div class="ph"><h2>Timeframes &amp; indicators</h2></div><div class="pb scroll" id="mtf"></div></section>
   <section class="p c12"><div class="ph"><h2>Data inputs</h2></div><div class="pb" id="foot"></div></section>
 </div></section>
 
@@ -289,7 +289,9 @@ function topbar() {
     pill(DATA.global ? (DATA.global.tone === "shock" ? "bad" : "ok") : "", "GLOBAL · " + (DATA.global ? DATA.global.tone.toUpperCase() : "NOT FETCHED")),
     pill(DATA.guard.can_recommend ? "ok" : "bad", `GUARD · ${DATA.guard.trades_opened_today}/${b.risk.max_trades} TRADES`),
   ].join("");
-  if (b.demo) { $("banner").hidden = false; $("banner").firstElementChild.textContent = "Demo prices: simulated, not NSE quotes. Announcements are real RBI press releases. Use this screen to learn the desk, not to trade."; }
+  $("banner").hidden = false;
+  $("banner").firstElementChild.textContent = (b.demo ? "Demo prices: simulated, not NSE quotes. Announcements, global markets and events are real. " : "")
+    + "This is the STATIC summary page, rebuilt a few times a day: nothing on it moves. The LIVE desk (prices, chart, drivers and alerts updating every second) runs on your server.";
 }
 
 function tape() {
@@ -659,17 +661,24 @@ function feeds() {
 
 function options() {
   const o = cur().options;
-  if (!o) { $("optaside").textContent = ""; $("opts").innerHTML = `<p class="empty">The strike check runs for NIFTY 50 and NIFTY BANK.</p>`; return; }
-  const p = o.plan, ok = o.rows.filter(r => r.eligible).length;
-  $("optaside").textContent = `SYNTHETIC chain · IV ${f(p.iv_assumed * 100, 0)}% assumed`;
-  $("opts").innerHTML = `<p class="note" style="margin-top:0">Plan: ${esc(p.rule)}. Entry ${f(p.entry)} · target ${f(p.target)} · stop ${f(p.stop)} · ${p.minutes} min · index reward:risk <b class="${p.underlying_rr >= 2 ? "bull" : "bear"}">1 : ${f(p.underlying_rr)}</b>. B/E pts = index move needed to cover decay, spread and charges. Synthetic chain on demo prices; with live data this reads real bid/ask.</p>
-    <p style="margin:6px 0 8px"><span class="tag ${o.status === "illustration" ? "warn" : o.status === "ok" ? "bull" : "bear"}">${o.status === "illustration" ? "SYNTHETIC · ILLUSTRATION" : o.status === "ok" ? ok + " strike" + (ok > 1 ? "s" : "") + " pass" : "NO TRADE"}</span> ${o.reason ? `<span class="note">${esc(o.reason)}</span>` : ""}</p>
-    <p class="note" style="margin:0 0 6px">Model: ${esc(o.model || "")}. Lot size: ${p.lot ? p.lot + (p.lot_verified ? " (from Kite)" : " (unverified)") : "unverified until Kite instrument master is downloaded"}. Expiry ${dt(p.expiry)} (${esc(p.expiry_rule.replace(/_/g, " "))}).</p>
-    ${o.warnings.map(w => `<p class="warn" style="margin:0 0 6px">${esc(w)}</p>`).join("")}
-    <table><thead><tr><th>Strike</th><th class="r">Ask</th><th class="r">IV%</th><th class="r">Δ</th><th class="r">θ/hr</th><th class="r">@Tgt</th><th class="r">@Stop</th><th class="r" title="net of charges, IV down at target and stop">R:R worst</th><th class="r" title="net of charges, IV unchanged">R:R base</th><th class="r">B/E pts</th><th>Check</th></tr></thead><tbody>
-    ${o.rows.map(r => `<tr><td class="num">${f(r.strike, 0)}${r.kind}</td><td class="r num">${f(r.ask)}</td><td class="r num">${r.iv ? f(r.iv * 100, 1) : "—"}</td><td class="r num">${f(r.delta)}</td><td class="r num">${f(r.theta_per_hour)}</td>
-      <td class="r num">${f(r.premium_at_target)}</td><td class="r num">${f(r.premium_at_stop)}</td><td class="r num">${f(r.option_rr)}</td><td class="r num">${f(r.rr_net_base)}</td><td class="r num">${r.be_points == null ? "—" : "+" + f(r.be_points, 1)}</td>
-      <td>${r.eligible ? `<span class="tag bull">${r.lots} lot · ₹${f(r.rupee_risk, 0)}</span>` : `<span class="note" style="margin:0">${esc(r.reasons[0] || "")}</span>`}</td></tr>`).join("")}</tbody></table>`;
+  if (!o || !o.sides || !Object.keys(o.sides).length) { $("optaside").textContent = ""; $("opts").innerHTML = `<p class="empty">The option check runs for NIFTY 50 and NIFTY BANK.</p>`; return; }
+  $("optaside").textContent = `${o.source === "SYNTHETIC" ? "SYNTHETIC prices" : "live chain"} · expiry ${dt(o.expiry)}`;
+  const ST = { ok: ["bull", "PASSES"], illustration: ["warn", "ILLUSTRATION"], no_trade: ["bear", "NO OPTION TRADE"], none: ["bear", "NOT PRICED"] };
+  const card = (side, x) => {
+    const i = x.instruction, t = ST[i.status] || ST.none;
+    return `<div class="case"><h3>${side === "long" ? "If the LONG case triggers" : "If the SHORT case triggers"} <span class="tag ${t[0]}">${t[1]}</span></h3>
+      <p style="margin:6px 0;font-weight:600;font-size:14px">${esc(i.headline)}</p>
+      <ul class="ctx" style="margin:4px 0 8px">${i.lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul>
+      <p class="${i.status === "ok" ? "bull" : i.status === "illustration" ? "warn" : "bear"}" style="margin:0;font-size:12.5px">${esc(i.verdict || "")}</p></div>`;
+  };
+  const table = x => `<table><thead><tr><th>Strike</th><th class="r">Ask</th><th class="r">Δ</th><th class="r">θ/hr</th><th class="r">@Stop</th><th class="r">@Target</th><th class="r" title="net of charges, IV down">R:R</th><th class="r">B/E pts</th><th>Check</th></tr></thead><tbody>
+    ${x.rows.map(r => `<tr${r.strike === x.instruction.strike ? ' style="background:var(--panel2)"' : ""}><td class="num">${f(r.strike, 0)}${r.kind}</td><td class="r num">${f(r.ask)}</td><td class="r num">${f(r.delta)}</td><td class="r num">${f(r.theta_per_hour)}</td>
+      <td class="r num">${f(r.premium_at_stop)}</td><td class="r num">${f(r.premium_at_target)}</td><td class="r num">${f(r.option_rr)}</td><td class="r num">${r.be_points == null ? "—" : "+" + f(r.be_points, 1)}</td>
+      <td>${r.eligible ? `<span class="tag bull">${r.lots} lot · ₹${f(r.rupee_risk, 0)}</span>` : `<span class="note" style="margin:0">${esc(r.reasons.filter(z => !z.startsWith("synthetic"))[0] || r.reasons[0] || "")}</span>`}</td></tr>`).join("")}</tbody></table>`;
+  const sides = Object.entries(o.sides);
+  $("opts").innerHTML = `<div class="cases" style="grid-template-columns:repeat(${sides.length},minmax(0,1fr))">${sides.map(([k, x]) => card(k, x)).join("")}</div>
+    <p class="note">Same trade as Today's plan (setup, trigger, stop and target). Buying an option keeps the direction but gives less than the index: it moves only part of the index move (delta) and loses value every minute (time decay). That is why the reward:risk shown here is lower than the plan's. Lot size: ${o.lot ? o.lot + (o.lot_verified ? " (from Kite)" : " (unverified)") : "from the Kite instrument master (not downloaded yet)"}; charges are spread over ${o.cost_lot ? "a lot of " + o.cost_lot : "one unit"}${o.lot ? "" : " (assumed for illustration, never for sizing)"}.</p>
+    ${sides.map(([k, x]) => `<details style="margin-top:8px"><summary class="note" style="cursor:pointer">All ${k === "long" ? "call" : "put"} strikes (details)</summary>${table(x)}<p class="note">${esc(x.model || "")}</p></details>`).join("")}`;
 }
 
 function mtf() {

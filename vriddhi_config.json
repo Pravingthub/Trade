@@ -23,17 +23,21 @@
     "NIFTY50": {
       "lot_size": null,
       "strike_step": 50,
-      "expiry_rule": "weekly_tuesday"
+      "expiry_rule": "weekly_tuesday",
+      "cost_lot_assumed": 65
     },
     "BANKNIFTY": {
       "lot_size": null,
       "strike_step": 100,
-      "expiry_rule": "monthly_last_tuesday"
-    }
+      "expiry_rule": "monthly_last_tuesday",
+      "cost_lot_assumed": 30
+    },
+    "_cost_lot_note": "cost_lot_assumed: ONLY used to spread per-order charges across units for the demo illustration while the real lot size is unknown. Never used for sizing. Replaced by the exchange lot from the Kite instrument master."
   },
   "options_model": {
     "risk_free_rate": 0.065,
-    "iv_shock_points": 2.0
+    "iv_shock_points": 2.0,
+    "max_hold_minutes": 90
   },
   "heavyweights": {
     "_note": "Companies whose results can move the index. Edit freely; names are matched in announcement titles.",
@@ -70,20 +74,60 @@
   "results_sources": [],
   "_results_note": "No automatic results source is configured: the PIB feed address tried earlier returned 404. Add an official feed URL here only after it has been verified. Meanwhile enter released figures in events.csv (actual + actual_source).",
   "index_weights": {
-    "_note": "Free-float weights (%) from NSE Indices' monthly factsheet; refresh monthly. Used to measure whether a move is broad or carried by a few heavyweights.",
+    "_note": "Free-float weights (%) of the top 10 constituents, from NSE Indices' monthly factsheets. Refresh monthly.",
     "NIFTY50": {
-      "source": "NSE Indices NIFTY 50 factsheet, 30 Sep 2026",
+      "source": "NSE Indices NIFTY 50 factsheet, 30 Nov 2026",
       "weights": {
-        "HDFCBANK": 10.38,
-        "ICICIBANK": 9.05,
-        "RELIANCE": 7.58,
-        "BHARTIARTL": 5.1,
-        "LT": 4.2
+        "HDFCBANK": 11.09,
+        "ICICIBANK": 9.99,
+        "RELIANCE": 7.65,
+        "BHARTIARTL": 5.4,
+        "LT": 4.07,
+        "SBIN": 3.98,
+        "INFY": 3.46,
+        "AXISBANK": 3.31,
+        "KOTAKBANK": 3.12,
+        "M&M": 2.59
+      },
+      "names": {
+        "HDFCBANK": "HDFC Bank",
+        "ICICIBANK": "ICICI Bank",
+        "RELIANCE": "Reliance",
+        "BHARTIARTL": "Bharti Airtel",
+        "LT": "L&T",
+        "SBIN": "SBI",
+        "INFY": "Infosys",
+        "AXISBANK": "Axis Bank",
+        "KOTAKBANK": "Kotak Bank",
+        "M&M": "M&M"
       }
     },
     "BANKNIFTY": {
-      "source": "not loaded: add from the NIFTY BANK factsheet",
-      "weights": {}
+      "source": "NSE Indices NIFTY BANK factsheet, 30 Nov 2026",
+      "weights": {
+        "HDFCBANK": 19.36,
+        "ICICIBANK": 15.25,
+        "KOTAKBANK": 10.55,
+        "SBIN": 10.16,
+        "AXISBANK": 9.62,
+        "FEDERALBNK": 6.58,
+        "INDUSINDBK": 4.42,
+        "IDFCFIRSTB": 4.18,
+        "AUBANK": 4.14,
+        "BANKBARODA": 3.72
+      },
+      "names": {
+        "HDFCBANK": "HDFC Bank",
+        "ICICIBANK": "ICICI Bank",
+        "KOTAKBANK": "Kotak Bank",
+        "SBIN": "SBI",
+        "AXISBANK": "Axis Bank",
+        "FEDERALBNK": "Federal Bank",
+        "INDUSINDBK": "IndusInd Bank",
+        "IDFCFIRSTB": "IDFC First Bank",
+        "AUBANK": "AU Small Finance Bank",
+        "BANKBARODA": "Bank of Baroda"
+      }
     }
   }
 }

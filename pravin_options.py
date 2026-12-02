@@ -162,6 +162,7 @@ def validate_chain(chain: list[dict], *, spot: float, expiry: date, now: datetim
 
 
 def evaluate_chain(chain: list[dict], *, spot: float, direction: int, target: float, stop: float, minutes: float,
+                   cost_lot: int | None = None,
                    now: datetime, expiry: date, lot_size: int | None, policy: RiskPolicy, chain_time: datetime,
                    r: float = 0.065, q: float = 0.0, max_spread_pct: float = 3.0, delta_range=(0.35, 0.75),
                    min_oi: float = 0, max_age_s: float = 60, source: str = "live", iv_shock: float = 0.02,
@@ -212,7 +213,7 @@ def evaluate_chain(chain: list[dict], *, spot: float, direction: int, target: fl
         lo_iv, hi_iv = max(iv - iv_shock, 0.01), iv + iv_shock
         tgt = {k: bs_price(target, K, T_h, r, v, q, kind) * sell for k, v in (("iv_down", lo_iv), ("base", iv), ("iv_up", hi_iv))}
         stp = {k: bs_price(stop, K, T_h, r, v, q, kind) * sell for k, v in (("iv_down", lo_iv), ("base", iv), ("iv_up", hi_iv))}
-        units = lot_size or 1
+        units = lot_size or cost_lot or 1          # charges are per order: spread them over a lot, never one unit
         ch_per_unit = options_charges(ask * units, ask * units, now.date())["total"] / units
         p_tgt, p_stop = min(tgt["iv_down"], tgt["base"]), stp["iv_down"]           # conservative pair
         risk_u = ask - p_stop + ch_per_unit

@@ -21,7 +21,7 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from datetime import time as dtime
 from pathlib import Path
 
@@ -297,6 +297,15 @@ def auto(desk_html: Path, n: Notifier | None, now: datetime | None = None, failu
             out.append(n.notify(text, loud=loud, key=f"result-{e['date']}-{e['event'][:30]}"))
         elif e.get("state") == "released_unread" and t >= dtime(16, 15):
             out.append(n.notify(unread_result_message(e), loud=True, key=f"unread-{e['date']}-{e['event'][:30]}"))
+    cal = data["brief"].get("calendar") or {}
+    if cal.get("reviewed"):
+        age = (now.date() - date.fromisoformat(cal["reviewed"])).days
+        if age >= 6:                                  # the review expires after 7 days: warn a day early, then daily
+            msg = (f"📅 The events calendar was last reviewed {age} days ago"
+                   + (" and has EXPIRED: the desk shows NO TRADE on the calendar gate." if age > 7
+                      else " and expires tomorrow.")
+                   + " Ask Claude to re-check the official calendars (RBI, Fed, MoSPI, BLS).")
+            out.append(n.notify(msg, loud=age > 7, key=f"cal-review-{now.date()}"))
     if failures:
         out.append(n.notify(failures_message(failures), loud=False, key=f"fail-{now:%Y-%m-%d}-{'|'.join(failures)}"))
     state_path.parent.mkdir(parents=True, exist_ok=True)

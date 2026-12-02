@@ -409,7 +409,7 @@ def route(n, alert: Alert, paper: bool) -> str:
                         buttons=NT.setup_buttons(aid))
     if alert.kind == "level":
         return n.notify("📍 " + alert.text, loud=False, key=alert.key + f"{alert.at:%Y%m%d}")
-    icon = {"stance": "🧭 ", "feed": "📡 ", "paper": "📝 "}.get(alert.kind, "")
+    icon = {"stance": "🧭 ", "feed": "📡 ", "paper": "📝 ", "driver": "⚖️ "}.get(alert.kind, "")
     return n.notify(icon + alert.text, loud=alert.kind in LOUD_KINDS, key=alert.key + f"{alert.at:%Y%m%d}")
 
 

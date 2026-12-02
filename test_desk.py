@@ -17,8 +17,9 @@ def test_demo_data_can_never_produce_a_trade_call(tmp_path):
         assert i["verdict"]["gates"][0]["gate"] == "Data live and verified" and not i["verdict"]["gates"][0]["ok"]
         assert i["provenance"]["status"] == "DEMO"
         assert all(c["decision"] == "NO_TRADE" for c in i["candidates"])
-        if i["options"]:
-            assert i["options"]["status"] == "illustration" and all(r["lots"] == 0 for r in i["options"]["rows"])
+        for x in ((i.get("options") or {}).get("sides") or {}).values():
+            assert x["status"] == "illustration" and all(r["lots"] == 0 for r in x["rows"])
+            assert x["instruction"]["status"] == "illustration" and "ILLUSTRATION ONLY" in x["instruction"]["verdict"]
 
 
 PROV = {"status": "LIVE_VERIFIED", "health": "HEALTHY"}
@@ -47,11 +48,19 @@ def test_no_calculation_left_in_the_page(tmp_path):
     assert d["risk"]["trades_left"] == 3 and d["risk"]["weekly_stop"] == 5000
 
 
-def test_option_check_explains_a_bad_plan(tmp_path):
+def test_option_check_uses_the_same_trade_as_the_plan(tmp_path):
     _, d = build(tmp_path)
-    o = d["instruments"][0]["options"]
-    if o and o["plan"]["underlying_rr"] < 2:
-        assert o["status"] == "illustration" and "no strike can fix" in o["reason"]
+    n = d["instruments"][0]
+    for side, x in n["options"]["sides"].items():
+        c = next(c for c in n["candidates"] if c["strategy_id"] == x["plan"]["setup"] and c["direction"] == side)
+        assert (x["plan"]["entry"], x["plan"]["stop"], x["plan"]["target"]) == (c["entry_level"], c["stop"], c["targets"][0])
+        ins = x["instruction"]
+        assert ins["headline"].startswith("BUY NIFTY ") and ins["kind"] == ("CE" if side == "long" else "PE")
+        assert any(l.startswith("Exit: index stop") for l in ins["lines"]) and any("at most 90 minutes" in l for l in ins["lines"])
+        row = next(r for r in x["rows"] if r["strike"] == ins["strike"])
+        assert row["charges_per_unit"] < 5                  # charges spread over a lot, never charged to one unit
+    case = next(c for c in n["plan"]["cases"] if c["direction"] == "LONG")
+    assert case["option"].startswith("BUY NIFTY ") and "illustration only" in case["option"]
 
 
 def test_page_loads_nothing_but_fonts_and_has_empty_states(tmp_path):

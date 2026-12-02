@@ -195,3 +195,22 @@ def test_plan_message_includes_real_derivatives_but_not_simulated():
     assert "call wall 25,300" in NT.plan_message(d)
     d["derivs"] = {"simulated": True}
     assert "call wall" not in NT.plan_message(d)
+
+
+def test_calendar_review_reminder_before_and_after_expiry(tmp_path):
+    d = json.loads(json.dumps(DATA))
+    d["brief"]["calendar"] = {"reviewed": "2026-11-23"}
+    n, fake = notifier(tmp_path, datetime(2026, 11, 29, 12, 0, tzinfo=IST))     # 6 days: quiet warning
+    NT.auto(desk_file(tmp_path, d), n, datetime(2026, 11, 29, 12, 0, tzinfo=IST), state_path=tmp_path / "s.json")
+    warn = [p for m, p in fake.calls if m == "sendMessage" and "calendar" in p["text"]]
+    assert warn and "expires+tomorrow" in warn[0]["text"] and warn[0]["disable_notification"] == "true"
+    (tmp_path / "b").mkdir()
+    n2, f2 = notifier(tmp_path / "b", datetime(2026, 12, 2, 12, 0, tzinfo=IST))  # 9 days: loud
+    NT.auto(desk_file(tmp_path, d), n2, datetime(2026, 12, 2, 12, 0, tzinfo=IST), state_path=tmp_path / "s2.json")
+    exp = [p for m, p in f2.calls if m == "sendMessage" and "EXPIRED" in p["text"]]
+    assert exp and exp[0]["disable_notification"] == "false"
+    (tmp_path / "c").mkdir()
+    d["brief"]["calendar"] = {"reviewed": "2026-12-01"}                           # fresh: silence
+    n3, f3 = notifier(tmp_path / "c", datetime(2026, 12, 2, 12, 0, tzinfo=IST))
+    NT.auto(desk_file(tmp_path, d), n3, datetime(2026, 12, 2, 12, 0, tzinfo=IST), state_path=tmp_path / "s3.json")
+    assert not [p for m, p in f3.calls if m == "sendMessage" and "calendar" in p["text"]]
