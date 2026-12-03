@@ -201,7 +201,7 @@ function feed() {
     const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝", driver: "⚖️" }[x.kind] || "•";
     const acts = x.kind === "setup" ? (x.status === "open"
       ? `<div class="acts"><button onclick="act('${x.id}','took')">✅ I took it</button><button onclick="act('${x.id}','skip')">⏭ Skipped</button></div>`
-      : `<div class="m">Marked: ${esc(x.status)}</div>`) : "";
+      : `<div class="m">${x.status === "missed" ? "Not actionable: it happened before the desk started" : "Marked: " + esc(x.status)}</div>`) : "";
     return `<li class="${fresh && lastMsg > 1 ? "flash" : ""}"><div class="m">${icon} ${tm(x.at)} · ${esc(x.iid)}</div><div class="t">${esc(x.text)}</div>${acts}</li>`;
   }).join("") : '<li class="empty">No alerts yet. Stance changes, level crosses and setups appear here the moment they happen.</li>';
 }

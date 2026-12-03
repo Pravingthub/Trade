@@ -187,3 +187,64 @@ def test_password_login_returns_to_the_zerodha_link():
     assert r.headers["location"] == "/"                                           # never an outside address
     c2 = TestClient(PS.create_app(lambda: None, password="pw1"), follow_redirects=False)
     assert "not completed" in c2.get("/kite/callback?status=cancelled").text       # Zerodha's return is not blocked
+
+
+def test_live_desk_waits_for_the_first_day_download():
+    import pandas as pd
+
+    class Store:
+        def __init__(self, n): self.n = n
+        def load(self, iid, interval): return pd.DataFrame({"close": range(self.n)})
+
+    class Setup:
+        def __init__(self, state): self.state = state
+        def load(self): return {"state": self.state}
+    assert PS.live_ready(Setup("running"), Store(500)) is False      # setup still downloading
+    assert PS.live_ready(Setup("done"), Store(0)) is False           # no history yet
+    assert PS.live_ready(Setup("done"), Store(500)) is True
+    assert PS.live_ready(Setup("failed"), Store(500)) is True        # e.g. only NSE files failed
+
+
+def test_mid_day_start_catches_up_without_telegram():
+    e, ticks = PS.replay_engine()
+    day = e.watchers["NIFTY50"].day
+    sent = []
+
+    class TG:
+        def notify(self, *a, **k): sent.append(a)
+    e.tg = TG()
+    import pandas as pd
+
+    import pravin_live as L
+    from pravin_api import Service, make_provider
+    s = Service(make_provider("fixture"))
+    b5 = s.p.get_historical_candles("NIFTY50", "5minute")
+    b5 = b5[b5.index.tz_convert(PS.IST).date == day].iloc[:36]          # 9:15 to 12:15
+    calls = []
+    orig = L.route
+    L.route = lambda *a, **k: calls.append(a)
+    try:
+        n = e.catch_up({"NIFTY50": b5, "NOT_WATCHED": pd.DataFrame()})
+    finally:
+        L.route = orig
+    assert n == 36 and e.caught_up == {"NIFTY50": 36}
+    w = e.watchers["NIFTY50"]
+    assert len(w.builder.done) >= 35 and w.opened                       # chart and opening case are filled in
+    assert e.prices["NIFTY50"]["open"] == b5.iloc[0].open               # the real 9:15 open, not the start price
+    assert calls == [] and sent == []                                    # nothing old goes to Telegram
+    assert all(a.text.startswith("⏪") for a in e.alerts)
+    assert all(a.status == "missed" for a in e.alerts if a.kind == "setup")
+    assert e.tg is not None and e.catching_up is False                  # live alerts work again afterwards
+
+
+def test_todays_bars_keeps_only_finished_candles():
+    from datetime import datetime as DT
+
+    class K:
+        def historical_data(self, tok, s, e, iv):
+            return [{"date": DT(2026, 12, 3, 9, 15) + PS.timedelta(minutes=5 * k), "open": 1, "high": 2, "low": 0.5,
+                     "close": 1.5, "volume": 0} for k in range(40)]
+    now = DT(2026, 12, 3, 12, 2, tzinfo=PS.IST)
+    out = PS.todays_bars(K(), {1: ("index", "NIFTY50"), 2: ("future", "NIFTYFUT")}, now)
+    assert list(out) == ["NIFTY50"] and out["NIFTY50"].index[-1].strftime("%H:%M") == "11:55"
+    assert PS.todays_bars(K(), {1: ("index", "NIFTY50")}, DT(2026, 12, 3, 9, 16, tzinfo=PS.IST)) == {}

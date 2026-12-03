@@ -120,6 +120,8 @@ class Engine:
     prices: dict = field(default_factory=dict)
     version: int = 0
     lock: object = field(default_factory=threading.RLock)
+    catching_up: bool = False
+    caught_up: dict = field(default_factory=dict)      # iid -> number of earlier candles replayed
 
     def price(self, iid: str, ts: datetime, px: float) -> list[AlertRec]:
         with self.lock:
@@ -133,13 +135,37 @@ class Engine:
             p.update(price=px, ts=ts.isoformat())
             out = [self._alert(w, a) for a in w.on_tick(ts, px)]
             last = self._drv_checked.get(iid)
-            if last is None or (ts - last).total_seconds() >= 30:
+            if not self.catching_up and (last is None or (ts - last).total_seconds() >= 30):
                 self._drv_checked[iid] = ts
                 v = self._drv_view(iid)
                 for k, text in self.drivers.alerts(iid, w.name, v, ts):
                     out.append(self._alert(w, Alert(f"driver-{iid}-{k}-{ts:%H%M}", "driver", text, ts)))
             self.version += 1
             return out
+
+    def catch_up(self, bars: dict[str, pd.DataFrame]) -> int:
+        """Started mid-session: play today's finished 5-minute candles through the watchers first, so
+        the chart, opening case, first-hour range and stance are as if the desk ran from 9:15.
+        Nothing from this replay reaches Telegram; setups from the past are marked missed, not open."""
+        bars = {i: b for i, b in bars.items() if i in self.watchers and b is not None and len(b)}
+        if not bars:
+            return 0
+        with self.lock:
+            tg, self.tg, self.catching_up = self.tg, None, True
+            before = len(self.alerts)
+            try:
+                for ts, iid, px, _ in replay_stream(bars, ticks_per_bar=4):
+                    self.price(iid, ts, px)
+            finally:
+                self.tg, self.catching_up = tg, False
+            new = list(self.alerts)[:len(self.alerts) - before]
+            for rec in new:
+                rec.text = "⏪ Before the desk started: " + rec.text
+                if rec.kind == "setup":
+                    rec.status = "missed"
+            self.caught_up = {i: len(b) for i, b in bars.items()}
+            self.version += 1
+            return sum(self.caught_up.values())
 
     def stock(self, symbol: str, price: float, prev_close: float | None = None) -> None:
         with self.lock:
@@ -391,6 +417,28 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
             routes[int(row["instrument_token"])] = ("vix", "INDIA VIX")
     e.kite = kite
     return e, routes
+
+
+def todays_bars(kite, routes: dict, now: datetime) -> dict[str, pd.DataFrame]:
+    """Today's finished 5-minute index candles from Kite (the one still forming is left to the live feed)."""
+    from pravin_kite import candles_to_frame
+    out = {}
+    start = datetime.combine(now.date(), time(9, 15), IST)
+    if now < start + timedelta(minutes=5):
+        return out
+    for tok, (kind, iid) in routes.items():
+        if kind != "index":
+            continue
+        try:
+            df = candles_to_frame(kite.historical_data(tok, start.replace(tzinfo=None), now.replace(tzinfo=None),
+                                                       "5minute"), "5minute")
+        except Exception as ex:                        # no catch-up is better than no desk
+            print("catch-up fetch failed:", ex)
+            continue
+        df = df[(df.index >= start) & (df.index + timedelta(minutes=5) <= now)]
+        if len(df):
+            out[iid] = df
+    return out
 
 
 def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) -> None:
@@ -664,6 +712,19 @@ def main(argv=None):
     uvicorn.run(app, host=a.host, port=a.port)
 
 
+def live_ready(setup_mod, store=None) -> bool:
+    """The live desk needs the levels' history first: on a first login mid-session it waits for the
+    setup's download instead of starting with empty levels and staying that way all day."""
+    from pravin_kite import DEFAULT_INSTRUMENTS, LocalStore
+    if setup_mod.load().get("state") == "running":
+        return False
+    store = store or LocalStore()
+    try:
+        return all(len(store.load(iid, "day")) >= 2 for iid in DEFAULT_INSTRUMENTS)
+    except Exception:
+        return False
+
+
 async def live_supervisor(holder: dict, provider: str = "kite", live: bool = True):
     """Runs the scheduled jobs at exact minutes and (with Zerodha) starts the live feed once logged in."""
     import subprocess
@@ -690,10 +751,16 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 await asyncio.to_thread(subprocess.run, [sys.executable, "pravin_schedule.py", "run", job,
                                                          "--provider", provider], cwd=ROOT)
         market = live and cal.is_session(now.date()) and time(9, 10) <= now.time() < time(15, 31)
-        if market and holder["engine"] is None and load_token():
+        if market and holder["engine"] is None and load_token() and live_ready(S):
             try:
                 e, routes = await asyncio.to_thread(live_engine, tg, True)
+                earlier = await asyncio.to_thread(todays_bars, e.kite, routes, datetime.now(IST))
+                n = await asyncio.to_thread(e.catch_up, earlier)
                 holder["engine"] = e
+                if n and tg:
+                    tg.notify(f"⏪ Live desk started at {datetime.now(IST):%H:%M}; it first read today's {n} earlier "
+                              "5-minute candles, so levels, stance and chart cover the whole day.",
+                              loud=False, key=f"catchup-{now.date()}")
                 start_live_feed(e, routes, load_env()["KITE_API_KEY"], load_token())
             except Exception as ex:
                 if tg:
