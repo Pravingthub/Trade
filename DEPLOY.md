@@ -4,7 +4,8 @@ Vriddhi runs on one small cloud server. It reads your Zerodha data and **never p
 Do the steps in this order: the server first, because the Zerodha app needs the server's IP address
 and the server's web address.
 
-Time: about 1 hour, once. Cost: the server is free (Oracle Cloud Always Free) + Kite Connect (₹500 a month).
+Time: about 1 hour, once. Cost: the server is free for 12 months (Azure free account) + Kite Connect (₹500 a month).
+If Azure does not accept you, use DigitalOcean ($6 a month): see "Plan B" at the end of Step 1.
 
 ---
 
@@ -12,42 +13,45 @@ Time: about 1 hour, once. Cost: the server is free (Oracle Cloud Always Free) + 
 - Your Zerodha account is active and you know your **Client ID** (like `AB1234`) and Kite password/TOTP.
 - Telegram bot already works (@vriddhiiiibot), and you have the bot token and chat ID in a safe note.
 - Your FRED key (create a fresh one at fred.stlouisfed.org → My Account → API Keys, since the old one was pasted in chat).
-- A credit/debit card for Oracle's identity check (a small hold is placed and released; nothing is charged).
+- A credit or debit card (not prepaid) for Azure's identity check. It is not charged for the free server.
 - Never paste any key into chat, GitHub or a screenshot. They go in one place only: the server's `.env` file.
 
-## Step 1. Create the free Oracle server (20 minutes)
-**1a. Sign up** at **oracle.com/cloud/free** → Start for free.
-- Country: India. Account name: anything (e.g. `pravinvriddhi`).
-- **Home Region: India West (Mumbai)** (or India South (Hyderabad)). **This cannot be changed later**, and free
-  servers can only be made in it.
-- Verify the card. Wait for the "account is ready" email, then sign in at cloud.oracle.com.
+## Step 1. Create the free Azure server (20 minutes)
+**1a. Sign up** at **azure.microsoft.com/free** → Start free. Sign in with your GitHub account (or a Microsoft
+account), then phone check and card check. Country: India.
 
-**1b. Upgrade to Pay As You Go (recommended, still free).** Oracle reclaims *free-only* servers that look idle
-(Vriddhi is very light, so it would look idle). On a Pay As You Go account the same server stays free
-within the Always Free limits and is not reclaimed for being idle.
-- Menu ☰ → **Billing & Cost Management → Upgrade and Manage Payment** → Upgrade to Pay As You Go.
-- Then set a safety alarm: ☰ → **Billing & Cost Management → Budgets → Create Budget**: amount **₹100**,
-  alert at 1% to your email. If anything ever starts costing money you hear the same day.
-- Skip this only if you are happy to re-create the server if Oracle reclaims it.
+**1b. Safety alarm first.** In portal.azure.com search **Cost Management → Budgets → Add**: amount **₹100**,
+alert at 1% to your email. If anything ever costs money you hear the same day.
 
-**1c. Create the server.** ☰ → **Compute → Instances → Create instance**.
-- Name: `vriddhi`.
-- Image: **Change image → Ubuntu → Canonical Ubuntu 24.04** (pick the plain one, not "Minimal").
-- Shape: **Change shape → Ampere → VM.Standard.A1.Flex**, **1 OCPU, 6 GB memory**. (Free; Vriddhi needs far less.)
-- Networking: leave the defaults (a new network with a public IP). Make sure **Assign a public IPv4 address** is on.
-- SSH keys: **Generate a key pair for me → Save private key**. Keep that file safe: it is the only way in.
-- Boot volume: leave default (about 47–50 GB, free).
-- Press **Create**. If it says **"Out of capacity"**, change the availability domain (AD-1/2/3) in the
-  Placement section and try again, or try again a few hours later. This is common on free accounts; Pay As You Go
-  accounts get capacity much more easily.
-- When it shows **Running**, copy the **Public IP address** from the instance page.
+**1c. Create the server.** Search **Virtual machines → Create → Azure virtual machine**.
+- Resource group: Create new → `vriddhi`. Virtual machine name: `vriddhi`.
+- Region: **(Asia Pacific) Central India**. Availability options: No infrastructure redundancy required.
+- Security type: Standard. Image: **Ubuntu Server 24.04 LTS - x64 Gen2**.
+- Size: **See all sizes** → pick **B2ats_v2** (or **B1s**). Both are marked *Free services eligible*.
+  Pick one that says that; nothing else.
+- Authentication: **SSH public key**. Username: `azureuser`. Key pair name: `vriddhi`.
+- Inbound ports: **SSH (22)** only.
+- **Disks** tab: OS disk size **64 GiB (P6)**, type **Premium SSD**. (The free account covers two 64 GB P6 disks;
+  the default 30 GB size is not in the free list.)
+- **Networking** tab: keep the new virtual network and the new public IP. Tick "Delete public IP and NIC when VM is deleted".
+- **Management** tab: Auto-shutdown **off**.
+- **Review + create → Create**. It asks you to **Download private key**: do it (`vriddhi.pem`). It is the only way in.
+- When it shows **Running**, copy the **Public IP address**. Then click the IP → Configuration →
+  make sure the assignment is **Static** (Zerodha's whitelist needs an address that never changes).
 
-**1d. Connect to it from your Mac.** Open **Terminal** and run (use your downloaded key's real file name and your IP):
+**1d. Connect from your Mac.** Open **Terminal** and run (with your IP):
 ```
-mkdir -p ~/.ssh && mv ~/Downloads/ssh-key-*.key ~/.ssh/vriddhi.key && chmod 400 ~/.ssh/vriddhi.key
-ssh -i ~/.ssh/vriddhi.key ubuntu@<PUBLIC IP>
+mkdir -p ~/.ssh && mv ~/Downloads/vriddhi.pem ~/.ssh/vriddhi.pem && chmod 400 ~/.ssh/vriddhi.pem
+ssh -i ~/.ssh/vriddhi.pem azureuser@<PUBLIC IP>
 ```
-Type `yes` the first time. You now see `ubuntu@vriddhi:~$`: you are on the server.
+Type `yes` the first time. You now see `azureuser@vriddhi:~$`: you are on the server.
+
+**After 30 days** Azure asks you to move to *pay as you go* to keep the free services for the rest of the 12 months.
+Do it: the free server stays free; the ₹100 alarm tells you if anything is not.
+
+**Plan B: DigitalOcean ($6 a month)** if Azure rejects the sign-up: digitalocean.com → Create → Droplets →
+Bangalore → Ubuntu 24.04 → Basic, $6 (1 GB) → Password → Create. Use its **Console** button instead of 1d
+(you are root there, so `sudo` is not needed but does no harm).
 
 ## Step 2. Tailscale: the private lock on your desk (10 minutes)
 Tailscale makes the desk reachable only from your own phone and laptop. Nothing is open to the internet.
@@ -57,7 +61,7 @@ Tailscale makes the desk reachable only from your own phone and laptop. Nothing 
    turn on **MagicDNS**, then lower down turn on **HTTPS Certificates**.
 
 ## Step 3. Install Vriddhi on the server (10 minutes)
-1. In the Mac Terminal (connected as in 1d), paste this one line and press Enter:
+1. In the Mac Terminal (connected as in 1d, or the DigitalOcean Console), paste this one line and press Enter:
    ```
    curl -fsSL https://raw.githubusercontent.com/Pravingthub/Trade/main/deploy_setup.sh | sudo bash
    ```
@@ -85,7 +89,7 @@ Tailscale makes the desk reachable only from your own phone and laptop. Nothing 
    except the next step.
 
 ## Step 5. Put the keys on the server (5 minutes)
-1. In the Mac Terminal, connected to the server (`ssh -i ~/.ssh/vriddhi.key ubuntu@<PUBLIC IP>`), type:
+1. In the Mac Terminal, connected to the server (`ssh -i ~/.ssh/vriddhi.pem azureuser@<PUBLIC IP>`), type:
    ```
    sudo nano /home/vriddhi/vriddhi/.env
    ```
@@ -149,7 +153,7 @@ Otherwise some Telegram messages would arrive twice. (Keep `ci`; it only runs th
 - **15:35** close, **15:45** review, **18:30** stock shortlist, **19:00** evening data.
 
 ## Updating after new files are uploaded to GitHub
-Connect from the Mac Terminal (`ssh -i ~/.ssh/vriddhi.key ubuntu@<PUBLIC IP>`), then: `sudo bash /home/vriddhi/vriddhi/deploy_update.sh`
+Connect from the Mac Terminal (`ssh -i ~/.ssh/vriddhi.pem azureuser@<PUBLIC IP>`), then: `sudo bash /home/vriddhi/vriddhi/deploy_update.sh`
 (Your `.env`, Zerodha token, data and results are never in GitHub, so updating never touches them.)
 
 ## If something looks wrong
@@ -158,6 +162,6 @@ Connect from the Mac Terminal (`ssh -i ~/.ssh/vriddhi.key ubuntu@<PUBLIC IP>`), 
 - Zerodha says "Invalid redirect URL": the app's Redirect URL must be exactly `<desk address>/kite/callback`.
 - Zerodha says the IP is not allowed: the whitelist IP must be the Server IP from Step 3.
 - Setup stuck after a restart: open Setup and press **Run setup again**.
-- Oracle stopped the server: Compute → Instances → vriddhi → **Start**. Never **Terminate** it: that deletes it,
-  and the IP Zerodha knows would change.
-- Lost the SSH key: in Oracle, open the instance → **Console connection** (or Cloud Shell) to get in and add a new key.
+- The server stopped: Azure portal → Virtual machines → vriddhi → **Start**. Never **Delete** it: the IP Zerodha
+  knows would change.
+- Lost the key: Azure portal → vriddhi → **Reset password** (choose "Reset SSH public key") to add a new one.
