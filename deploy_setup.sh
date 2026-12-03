@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# One-time setup on a fresh Ubuntu 24.04 cloud server. Run as root:
-#   curl -fsSL https://raw.githubusercontent.com/Pravingthub/Trade/main/deploy_setup.sh | bash
+# One-time setup on a fresh Ubuntu 24.04 cloud server (Oracle Cloud Arm, DigitalOcean, any). Run:
+#   curl -fsSL https://raw.githubusercontent.com/Pravingthub/Trade/main/deploy_setup.sh | sudo bash
 set -euo pipefail
 REPO="https://github.com/Pravingthub/Trade.git"
 
 echo "== 1/7 system packages and the Indian time zone"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q && apt-get install -y -q python3-venv python3-pip git curl ufw
+apt-get update -q && apt-get install -y -q python3-venv python3-pip python3-dev build-essential git curl
 timedatectl set-timezone Asia/Kolkata
 
 echo "== 2/7 1 GB swap (a small server would otherwise run out of memory during the 6-year download)"
@@ -33,7 +33,11 @@ tailscale up --hostname vriddhi
 tailscale serve --bg 8000
 
 echo "== 7/7 firewall: nothing open to the internet except SSH"
-ufw allow OpenSSH >/dev/null && ufw --force enable >/dev/null
+if [ -f /etc/iptables/rules.v4 ] || curl -fs -m 2 -H "Authorization: Bearer Oracle" http://169.254.169.254/opc/v2/instance/ >/dev/null; then
+  echo "   Oracle Cloud: its own firewall already allows only SSH (ufw is not used on Oracle images)"
+else
+  apt-get install -y -q ufw && ufw allow OpenSSH >/dev/null && ufw --force enable >/dev/null
+fi
 
 IP=$(curl -4 -fsS https://api.ipify.org || curl -4 -fsS https://ifconfig.me || echo "see DigitalOcean")
 URL="https://$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
@@ -45,6 +49,6 @@ echo "   Server IP (Zerodha 'IP whitelist'):   $IP"
 echo "   Redirect URL:                         $URL/kite/callback"
 echo
 echo " Your private desk:                       $URL"
-echo " Next: put your keys in .env:  nano /home/vriddhi/vriddhi/.env"
-echo " then:                          systemctl restart vriddhi"
+echo " Next: put your keys in .env:  sudo nano /home/vriddhi/vriddhi/.env"
+echo " then:                          sudo systemctl restart vriddhi"
 echo "=================================================================="
