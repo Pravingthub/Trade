@@ -69,6 +69,8 @@ def analyse(rows: list[Row], spot: float, step: float, top: int = 3) -> dict:
         return {"available": False, "reason": "empty option chain"}
     rows = sorted(rows, key=lambda r: r.strike)
     call_tot, put_tot = sum(r.call_oi for r in rows), sum(r.put_oi for r in rows)
+    if call_tot <= 0 or put_tot <= 0:
+        return {"available": False, "reason": "no open interest in the quotes (market closed, holiday, or a data problem)"}
     call_chg, put_chg = sum(r.call_oi_chg for r in rows), sum(r.put_oi_chg for r in rows)
     res = sorted([r for r in rows if r.strike >= spot], key=lambda r: -r.call_oi)[:top]
     sup = sorted([r for r in rows if r.strike <= spot], key=lambda r: -r.put_oi)[:top]

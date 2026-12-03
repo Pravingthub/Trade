@@ -60,6 +60,7 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .of i{flex:1;display:block;border-radius:2px 2px 0 0;min-height:2px}
 .empty{color:var(--dim);font-size:13px;margin:4px 0}
 .hist li{font-size:12.5px;margin:3px 0}
+.navl a{color:var(--dim);text-decoration:none;border-bottom:1px dotted var(--line)}.navl a:hover{color:var(--text,#e6e6e6)}
 .flash{animation:fl 1.2s ease-out}@keyframes fl{from{background:var(--warn-t)}to{background:transparent}}
 </style>
 </head>
@@ -71,6 +72,7 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
   <span class="meta num" id="clock"></span>
   <span class="meta" id="phase"></span>
   <span class="ctl" id="ctl"></span>
+  <nav class="meta navl"><a href="/kite/login">Zerodha login</a> · <a href="/setup">Setup</a> · <a href="/summary">Summary</a></nav>
 </header>
 <main>
   <section class="card c12" id="banner" hidden></section>

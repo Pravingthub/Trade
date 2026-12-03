@@ -1,32 +1,50 @@
 #!/usr/bin/env bash
-# One-time setup on a fresh Ubuntu 24.04 cloud server. Run as root:  bash setup.sh
+# One-time setup on a fresh Ubuntu 24.04 cloud server. Run as root:
+#   curl -fsSL https://raw.githubusercontent.com/Pravingthub/Trade/main/deploy_setup.sh | bash
 set -euo pipefail
 REPO="https://github.com/Pravingthub/Trade.git"
 
-echo "== 1/6 system packages"
-apt-get update -q && apt-get install -y -q python3-venv python3-pip git curl
+echo "== 1/7 system packages and the Indian time zone"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q && apt-get install -y -q python3-venv python3-pip git curl ufw
 timedatectl set-timezone Asia/Kolkata
 
-echo "== 2/6 a normal user to run Vriddhi (never root)"
+echo "== 2/7 1 GB swap (a small server would otherwise run out of memory during the 6-year download)"
+if [ ! -f /swapfile ]; then
+  fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap -q /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+echo "== 3/7 a normal user to run Vriddhi (never root)"
 id vriddhi >/dev/null 2>&1 || useradd -m -s /bin/bash vriddhi
 
-echo "== 3/6 the code"
-sudo -u vriddhi bash -c "cd ~ && (git clone -q $REPO vriddhi || (cd vriddhi && git pull -q))"
-sudo -u vriddhi bash -c "cd ~/vriddhi && python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt"
-sudo -u vriddhi bash -c "cd ~/vriddhi && [ -f .env ] || cp env.example .env && chmod 600 .env"
+echo "== 4/7 the code"
+sudo -u vriddhi bash -c "cd ~ && (git clone -q $REPO vriddhi || (cd vriddhi && git fetch -q && git reset -q --hard origin/main))"
+sudo -u vriddhi bash -c "cd ~/vriddhi && python3 -m venv .venv && .venv/bin/pip install -q --upgrade pip && .venv/bin/pip install -q -r requirements.txt"
+sudo -u vriddhi bash -c "cd ~/vriddhi && if [ ! -f .env ]; then cp env.example .env; sed -i 's/^PRAVIN_DATA_PROVIDER=.*/PRAVIN_DATA_PROVIDER=kite/' .env; fi; chmod 600 .env"
 
-echo "== 4/6 the service (starts now, restarts after crashes and reboots)"
+echo "== 5/7 the service (starts now, restarts after crashes and reboots)"
 cp /home/vriddhi/vriddhi/vriddhi.service /etc/systemd/system/vriddhi.service
 systemctl daemon-reload && systemctl enable --now vriddhi
 
-echo "== 5/6 private access with Tailscale"
+echo "== 6/7 private access with Tailscale (open the link it prints and approve this server)"
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 tailscale up --hostname vriddhi
 tailscale serve --bg 8000
 
-echo "== 6/6 firewall: nothing open to the internet except SSH"
+echo "== 7/7 firewall: nothing open to the internet except SSH"
 ufw allow OpenSSH >/dev/null && ufw --force enable >/dev/null
 
+IP=$(curl -4 -fsS https://api.ipify.org || curl -4 -fsS https://ifconfig.me || echo "see DigitalOcean")
+URL="https://$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
 echo
-echo "Done. Next: put your keys in /home/vriddhi/vriddhi/.env, then: systemctl restart vriddhi"
-echo "Your private desk address:"; tailscale serve status | head -3
+echo "=================================================================="
+echo " Done. WRITE THESE TWO DOWN for the Zerodha developer page:"
+echo
+echo "   Server IP (Zerodha 'IP whitelist'):   $IP"
+echo "   Redirect URL:                         $URL/kite/callback"
+echo
+echo " Your private desk:                       $URL"
+echo " Next: put your keys in .env:  nano /home/vriddhi/vriddhi/.env"
+echo " then:                          systemctl restart vriddhi"
+echo "=================================================================="

@@ -466,24 +466,33 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
 
     @app.middleware("http")
     async def gate(request: Request, call_next):
-        open_paths = ("/login", "/health")
+        # /kite/callback stays open: Zerodha sends the phone here, and its one-time request token is
+        # useless without the API secret that only this server holds
+        open_paths = ("/login", "/health", "/kite/callback")
         if request.url.path.startswith(open_paths) or authed(request.cookies):
             return await call_next(request)
-        return RedirectResponse("/login")
+        from urllib.parse import quote
+        nxt = request.url.path if request.url.path.startswith("/") and not request.url.path.startswith("//") else "/"
+        return RedirectResponse("/login" + (f"?next={quote(nxt)}" if nxt != "/" else ""))
+
+    def _safe_next(nxt: str) -> str:
+        return nxt if nxt in ("/", "/kite/login", "/setup", "/summary") else "/"
 
     @app.get("/login", response_class=HTMLResponse)
-    def login_form():
+    def login_form(next: str = "/"):
+        from html import escape
         return ('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">'
                 '<body style="font-family:system-ui;background:#0e1116;color:#e6e6e6;display:grid;place-items:center;height:100vh">'
                 '<form method="post" action="/login"><h3>Vriddhi</h3><input type="password" name="pw" autofocus '
-                'style="padding:10px;font-size:16px"> <button style="padding:10px">Open</button></form>')
+                f'style="padding:10px;font-size:16px"><input type="hidden" name="next" value="{escape(_safe_next(next))}"> '
+                '<button style="padding:10px">Open</button></form>')
 
     @app.post("/login")
     async def login_post(request: Request):
         form = dict(x.split("=", 1) for x in (await request.body()).decode().split("&") if "=" in x)
         from urllib.parse import unquote_plus
         if password and hmac.compare_digest(unquote_plus(form.get("pw", "")), password):
-            r = RedirectResponse("/", status_code=303)
+            r = RedirectResponse(_safe_next(unquote_plus(form.get("next", "/"))), status_code=303)
             r.set_cookie("vt", _cookie(password), httponly=True, samesite="strict", max_age=30 * 86400)
             return r
         return RedirectResponse("/login", status_code=303)
@@ -534,6 +543,33 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         except (WebSocketDisconnect, RuntimeError):
             return
 
+    @app.get("/setup", response_class=HTMLResponse)
+    def setup_page():
+        import pravin_setup as S
+        return setup_html(S.load())
+
+    @app.get("/api/setup")
+    def setup_state():
+        import pravin_setup as S
+        return JSONResponse(json.loads(json.dumps(S.load(), default=str)))
+
+    @app.post("/api/setup/run")
+    def setup_run():
+        import pravin_setup as S
+        from pravin_kite import load_token
+        if load_token() is None:
+            return RedirectResponse("/kite/login", status_code=303)
+        S.start_background(_setup_notifier())
+        return RedirectResponse("/setup", status_code=303)
+
+    @app.get("/summary", response_class=HTMLResponse)
+    def summary():
+        f = ROOT / "dashboard.html"
+        if not f.exists():
+            return ("<h3 style='font-family:system-ui'>The summary page has not been built yet. "
+                    "It is built at 8:50 every trading morning, and once at the end of the first-day setup.</h3>")
+        return f.read_text()
+
     @app.get("/kite/login")
     def kite_login():
         k = (kite_factory or _kite_noauth)()
@@ -547,9 +583,51 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         k = (kite_factory or _kite_noauth)()
         sess = k.generate_session(request_token, api_secret=load_env().get("KITE_API_SECRET"))
         save_token(sess["access_token"])
-        return "<h3>✅ Logged in to Zerodha for today. You can close this page.</h3>"
+        import pravin_setup as S
+        started = S.load().get("state") == "not_started" and S.start_background(_setup_notifier())
+        extra = ("<p>First time: Vriddhi is now setting itself up with your Zerodha data (about 15–30 minutes). "
+                 "<a href='/setup'>Watch the Setup page</a>; Telegram tells you when it is done.</p>" if started else
+                 "<p><a href='/'>Open the live desk</a> · <a href='/setup'>Setup</a></p>")
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<body style='font-family:system-ui;background:#0e1116;color:#e6e6e6;padding:24px'>"
+                "<h3>✅ Logged in to Zerodha for today.</h3>" + extra)
 
     return app
+
+
+def _setup_notifier():
+    import pravin_notify as NT
+    n = NT.from_env()
+    if not n:
+        return None
+    return lambda text: n.notify(text, loud=True, key=f"setup-{datetime.now(IST):%Y%m%d%H%M}", force=True)
+
+
+SETUP_ICON = {"pass": "✅", "warn": "⚠️", "fail": "❌", "check": "👀", "skipped": "⏭", "waiting": "⏳", "running": "⏳"}
+
+
+def setup_html(st: dict) -> str:
+    """The Setup page: one row per step; refreshes itself while the setup runs."""
+    from html import escape
+    state = st.get("state", "not_started")
+    head = {"not_started": "Not started. It starts by itself after your first Zerodha login.",
+            "running": "Running… this page refreshes every 5 seconds.",
+            "done": "Done. Check the two 👀 rows against Kite once; ⚠️ rows are explained.",
+            "failed": "Something failed (❌). The row says why; fix it and press Run again."}.get(state, state)
+    rows = "".join(
+        f"<tr><td>{SETUP_ICON.get(x.get('status'), '•')}</td><td><b>{escape(x.get('name', ''))}</b></td>"
+        f"<td>{escape(str(x.get('detail', '')))}</td></tr>" for x in st.get("steps", []))
+    button = ("" if state == "running" else
+              "<form method='post' action='/api/setup/run'><button style='padding:10px 16px;font-size:15px'>"
+              f"{'Run setup' if state == 'not_started' else 'Run setup again'}</button></form>")
+    refresh = "<meta http-equiv='refresh' content='5'>" if state == "running" else ""
+    return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>" + refresh +
+            "<title>Vriddhi setup</title><body style='font-family:system-ui;background:#0e1116;color:#e6e6e6;"
+            "padding:16px;max-width:900px;margin:auto'><p><a style='color:#9ab' href='/'>← Live desk</a></p>"
+            f"<h2>First-day setup</h2><p>{escape(head)}</p>"
+            "<table style='border-collapse:collapse;width:100%'>" + rows.replace(
+                "<td>", "<td style='border-top:1px solid #2a2f38;padding:8px;vertical-align:top'>") +
+            "</table><br>" + button)
 
 
 def _kite_noauth():
@@ -592,12 +670,16 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
     import sys
 
     import pravin_notify as NT
+    import pravin_setup as S
     from pravin_kite import load_env, load_token
     from pravin_schedule import trading_calendar
     cal, done, tg = trading_calendar(), set(), NT.from_env()
     url = os.environ.get("VRIDDHI_URL", "")
+    S.clear_interrupted()                                # a restart mid-setup leaves "running" behind
     while True:
         now = datetime.now(IST)
+        if live and load_token() and S.load().get("state") == "not_started":
+            S.start_background(_setup_notifier())         # logged in but never set up (e.g. a restart)
         for job in due_jobs(now, done, cal.is_session):
             if job == "login":
                 if live and load_token() is None and tg:

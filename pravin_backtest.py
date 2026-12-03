@@ -523,6 +523,25 @@ def latest_results(iid: str) -> dict | None:
     return json.loads(p.read_text()) if p.exists() else None
 
 
+def save_report(iid: str, rep: dict, results_dir: Path | None = None) -> str:
+    """Write results/backtest_<iid>.json (read by the desk and the live watcher) and .md; returns the markdown."""
+    d = results_dir or RESULTS_DIR
+    d.mkdir(parents=True, exist_ok=True)
+
+    def conv(o):
+        if isinstance(o, (np.integer,)):
+            return int(o)
+        if isinstance(o, (np.floating,)):
+            return float(o)
+        if isinstance(o, (date, datetime)):
+            return o.isoformat()
+        raise TypeError(type(o))
+    (d / f"backtest_{iid}.json").write_text(json.dumps(rep, default=conv, indent=1))
+    md = to_markdown(iid, rep)
+    (d / f"backtest_{iid}.md").write_text(md)
+    return md
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--id", default="NIFTY50")
@@ -536,20 +555,7 @@ def main(argv=None):
     if not qty:
         raise SystemExit("Lot size unknown. Run `python pravin_kite.py fetch` (saves current lot sizes) or pass --lot-size.")
     rep = backtest_instrument(st.load(a.id, "day"), st.load(a.id, "5minute"), int(qty), a.slippage, a.reveal_holdout)
-    RESULTS_DIR.mkdir(exist_ok=True)
-
-    def conv(o):
-        if isinstance(o, (np.integer,)):
-            return int(o)
-        if isinstance(o, (np.floating,)):
-            return float(o)
-        if isinstance(o, (date, datetime)):
-            return o.isoformat()
-        raise TypeError(type(o))
-    (RESULTS_DIR / f"backtest_{a.id}.json").write_text(json.dumps(rep, default=conv, indent=1))
-    md = to_markdown(a.id, rep)
-    (RESULTS_DIR / f"backtest_{a.id}.md").write_text(md)
-    print(md)
+    print(save_report(a.id, rep))
 
 
 if __name__ == "__main__":
