@@ -31,6 +31,7 @@ RECENT_SESSIONS = 60          # today's levels and alerts come from these: they 
 RECENT_WARN_PCT = 0.15
 RECENT_FAIL_PCT = 0.5
 ODD_DAY_PCT = 0.25            # an older session counts as odd above this
+AUCTION_NOTE_PCT = 0.3        # mention closing-auction moves bigger than this (they are not errors)
 STEPS = ["Zerodha login", "Instruments", "History", "Data checks", "Levels to compare", "Option chain",
          "Backtests", "NSE files", "Summary desk"]
 
@@ -187,7 +188,10 @@ def run(kite=None, *, path: Path = STATUS, store=None, years: float = 6.0, today
                     notes.append(f"{iid}: no daily data")
                     level = "fail"
                     continue
-                g = prov.daily_vs_intraday(iid)["gap_pct"]
+                cmp_ = prov.daily_vs_intraday(iid)
+                g = cmp_["gap_pct"]
+                big_close = cmp_["close_pct"].iloc[-RECENT_SESSIONS:]
+                big_close = big_close[big_close > AUCTION_NOTE_PCT]
                 recent, older = g.iloc[-RECENT_SESSIONS:], g.iloc[:-RECENT_SESSIONS]
                 r_missing = int(recent.isna().sum())
                 r_worst = float(recent.max(skipna=True)) if recent.notna().any() else 0.0
@@ -200,7 +204,7 @@ def run(kite=None, *, path: Path = STATUS, store=None, years: float = 6.0, today
                        "warn" if r_worst > RECENT_WARN_PCT or r_missing or len(odd) + o_missing > 0.02 * max(len(older), 1)
                        else "pass")
                 level = max(level, lvl, key=rank.get)
-                text = (f"{iid}: last {len(recent)} sessions (to {last_d:%d %b}) agree within {r_worst:.2f}%"
+                text = (f"{iid}: last {len(recent)} sessions (to {last_d:%d %b}) agree within {r_worst:.2f}% (open, high, low)"
                         + (f", {r_missing} without 5-minute data" if r_missing else "")
                         + f"; older {len(older):,} sessions: {len(odd)} odd day(s) over {ODD_DAY_PCT}%")
                 if len(odd):
@@ -208,6 +212,10 @@ def run(kite=None, *, path: Path = STATUS, store=None, years: float = 6.0, today
                             (", …" if len(odd) > 5 else "") + ")"
                 if o_missing:
                     text += f", {o_missing} without 5-minute data"
+                if len(big_close):
+                    text += ("; official close set in the closing auction, away from the last 5-minute "
+                             "candle, on " + ", ".join(f"{t:%d %b} {v:.2f}%" for t, v in big_close.items()) +
+                             " (expected: levels use the official close, as Kite does)")
                 if lag > 4:
                     text += f"; last stored session is {lag} days old"
                 notes.append(text)

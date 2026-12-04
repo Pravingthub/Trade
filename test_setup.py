@@ -101,7 +101,7 @@ def test_full_first_day_setup(tmp_path):
     assert s["Instruments"]["status"] == "pass" and store.meta()["lot_sizes"] == {"NIFTY50": 65, "BANKNIFTY": 30}
     assert s["History"]["status"] == "pass" and "NIFTY50 5minute" in s["History"]["detail"]
     assert not store.load("NIFTY50", "5minute").empty and not store.load("BANKNIFTY", "day").empty
-    assert s["Data checks"]["status"] == "pass" and "agree within 0.00%" in s["Data checks"]["detail"]
+    assert s["Data checks"]["status"] == "pass" and "agree within 0.00% (open, high, low)" in s["Data checks"]["detail"]
     assert s["Levels to compare"]["status"] == "check" and "Pivot" in s["Levels to compare"]["detail"]
     assert s["Option chain"]["status"] == "check" and "call wall" in s["Option chain"]["detail"]
     assert s["Backtests"]["status"] == "pass" and (tmp_path / "results" / "backtest_NIFTY50.json").exists()
@@ -184,3 +184,29 @@ def test_one_odd_old_day_is_named_not_failed(tmp_path):
     dc = s["Data checks"]
     assert dc["status"] == "pass" and "1 odd day(s)" in dc["detail"] and "0.9" in dc["detail"]
     assert "NIFTY50: last 60 sessions" in dc["detail"]
+
+
+def test_closing_auction_jump_is_not_a_data_error(tmp_path):
+    """30 Nov 2026: NIFTY closed at its high, 0.7% above the last 5-minute candle, in the closing auction."""
+    class Auction(Zerodha):
+        def historical_data(self, token, start, end, interval):
+            rows = super().historical_data(token, start, end, interval)
+            if interval == "day" and rows:
+                c = rows[-3]["close"] * 1.007
+                rows[-3] = {**rows[-3], "close": c, "high": max(rows[-3]["high"], c)}
+            return rows
+    st, s, _, _ = run_setup(tmp_path, Auction(), years=2.4)
+    dc = s["Data checks"]
+    assert dc["status"] == "pass", dc["detail"]
+    assert "closing auction" in dc["detail"] and "0.70%" in dc["detail"]
+
+
+def test_a_wrong_recent_high_still_fails(tmp_path):
+    class BadHigh(Zerodha):
+        def historical_data(self, token, start, end, interval):
+            rows = super().historical_data(token, start, end, interval)
+            if interval == "day" and rows:
+                rows[-5] = {**rows[-5], "high": rows[-5]["high"] * 1.01}     # a high nobody traded at
+            return rows
+    st, s, _, _ = run_setup(tmp_path, BadHigh(), years=2.4)
+    assert s["Data checks"]["status"] == "fail"

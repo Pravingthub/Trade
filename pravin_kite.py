@@ -364,12 +364,22 @@ class StoreProvider:
 
     def daily_vs_intraday(self, iid) -> pd.DataFrame:
         """Per session: how far the daily candle is from the one rebuilt from 5-minute candles, as a % of
-        the close (the largest of the high, low and close gaps). Sessions with no 5-minute data have NaN."""
+        the close. The official close is set in NSE's closing auction, after the last 5-minute candle,
+        so the close is reported apart (close_pct), and a daily high or low that IS that close is not a
+        data error (on 30 Nov 2026 the index closed at its high in the auction). gap_pct is the rest:
+        open, and highs/lows the 5-minute candles should have seen. NaN: no 5-minute data that day."""
         d = self._daily[iid]
         rebuilt = daily_from_intraday(self._intraday[iid])
-        j = d[["high", "low", "close"]].join(rebuilt[["high", "low", "close"]], rsuffix="_5m", how="left")
-        gap = pd.concat([(j[c] - j[c + "_5m"]).abs() for c in ("high", "low", "close")], axis=1).max(axis=1, skipna=False)
-        return (gap / j["close"] * 100).rename("gap_pct").to_frame()
+        j = d[["open", "high", "low", "close"]].join(rebuilt[["open", "high", "low", "close"]].add_suffix("_5m"),
+                                                     how="left")
+        hi_auction = (j["high"] == j["close"]) & (j["high"] > j["high_5m"])
+        lo_auction = (j["low"] == j["close"]) & (j["low"] < j["low_5m"])
+        hi = (j["high"] - j["high_5m"]).abs().where(~hi_auction, 0.0)
+        lo = (j["low"] - j["low_5m"]).abs().where(~lo_auction, 0.0)
+        op = (j["open"] - j["open_5m"]).abs()
+        gap = pd.concat([op, hi, lo], axis=1).max(axis=1, skipna=False).where(j["close_5m"].notna())
+        return pd.DataFrame({"gap_pct": gap / j["close"] * 100,
+                             "close_pct": (j["close"] - j["close_5m"]).abs() / j["close"] * 100})
 
     def daily_from_intraday_check(self, iid) -> pd.DataFrame:
         """Compare Kite daily candles with daily bars rebuilt from 5-minute data.
