@@ -395,6 +395,8 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
         daily = B._date_index(store.load(iid, "day"))
         rep = B.latest_results(iid) or {"results": []}
         validated = {r["strategy"]["id"] for r in rep["results"] if r["verdict"]["status"] == "candidate_for_paper_trading"}
+        import pravin_lab as LAB
+        validated |= LAB.candidates(iid)
         watchers[iid] = Watcher(iid, DEFAULT_INSTRUMENTS[iid][1], daily[daily.index < today], today,
                                 validated, guard, store.meta().get("lot_sizes", {}).get(iid))
         routes[tok] = ("index", iid)
@@ -610,6 +612,20 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
             return RedirectResponse("/kite/login", status_code=303)
         S.start_background(_setup_notifier())
         return RedirectResponse("/setup", status_code=303)
+
+    @app.get("/lab", response_class=HTMLResponse)
+    def lab_page():
+        from html import escape
+
+        import pravin_lab as LAB
+        parts = []
+        for iid in ("NIFTY50", "BANKNIFTY"):
+            f = LAB.RESULTS_DIR / f"lab_{iid}.md"
+            parts.append(f"<pre style='white-space:pre-wrap;font-size:13px'>{escape(f.read_text())}</pre>" if f.exists()
+                         else f"<p>{iid}: the lab has not run yet.</p>")
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><title>Vriddhi lab</title>"
+                "<body style='font-family:system-ui;background:#0e1116;color:#e6e6e6;padding:16px;max-width:1100px;margin:auto'>"
+                "<p><a style='color:#9ab' href='/'>← Live desk</a></p><h2>Strategy lab</h2>" + "".join(parts))
 
     @app.get("/summary", response_class=HTMLResponse)
     def summary():

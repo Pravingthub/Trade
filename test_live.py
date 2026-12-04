@@ -222,3 +222,39 @@ def test_setup_alert_gets_order_flow_chain_and_phase_context(watcher):
     assert "buyers behind the breakout" in out.text and "call wall 25,300" in out.text and "trend window" in out.text
     level = Alert("l", "level", "crossed", datetime(2026, 12, 2, 9, 40, tzinfo=IST))
     assert enrich_setup(level, "NIFTY50", datetime(2026, 12, 2, 9, 40, tzinfo=IST), derivs, of).text == "crossed"
+
+
+def test_lab_candidate_alert_says_exactly_what_to_buy(watcher):
+    w = watcher
+    w.validated = {"ORB-15-2R"}
+    c = w.ctx.cpr
+    mid = (c.top + c.bottom) / 2                        # open inside the CPR: both sides allowed
+    up = [mid, mid + 2, mid - 2, mid + 1, mid + 3]      # 09:15-09:35: opening range is the first three candles
+    out = []
+    for k, p in enumerate(up):
+        out += w.on_tick(day_t(w, 5 * k, 30), p)
+    out += w.on_tick(day_t(w, 5 * len(up), 30), mid + 40)       # 09:40 candle closes far above the range
+    out += w.on_tick(day_t(w, 5 * len(up) + 5, 30), mid + 41)
+    alerts = [a for a in out if a.kind == "setup"]
+    assert alerts, [a.text for a in out]
+    t = alerts[0].text
+    assert "PAPER CANDIDATE" in t and "NOT VALIDATED" not in t
+    strike = round((mid + 40) / 50) * 50
+    assert f"BUY NIFTY {strike:,.0f} CE (nearest weekly expiry)" in t and "by 15:15" in t
+    assert alerts[0].data["setup"] == "ORB-15-2R" and alerts[0].data["validated"] is True
+
+
+def test_lab_rules_stay_silent_until_they_pass(watcher):
+    w = watcher
+    w.show_unvalidated = True                            # even the demo does not show untested lab rules
+    c = w.ctx.cpr
+    mid = (c.top + c.bottom) / 2
+    out = []
+    for k, p in enumerate([mid, mid + 2, mid - 2, mid + 1, mid + 3, mid + 40, mid + 41]):
+        out += w.on_tick(day_t(w, 5 * k, 30), p)
+    assert not any(a.data and str(a.data.get("setup", "")).startswith("ORB") for a in out if a.kind == "setup")
+
+
+def test_option_line_strikes_and_expiries():
+    assert "BUY BANKNIFTY 63,700 PE (current monthly expiry)" in L.option_line("BANKNIFTY", 63_712.4, -1)
+    assert "BUY NIFTY 25,650 CE (nearest weekly expiry)" in L.option_line("NIFTY50", 25_660.0, 1)

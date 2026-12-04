@@ -248,3 +248,13 @@ def test_todays_bars_keeps_only_finished_candles():
     out = PS.todays_bars(K(), {1: ("index", "NIFTY50"), 2: ("future", "NIFTYFUT")}, now)
     assert list(out) == ["NIFTY50"] and out["NIFTY50"].index[-1].strftime("%H:%M") == "11:55"
     assert PS.todays_bars(K(), {1: ("index", "NIFTY50")}, DT(2026, 12, 3, 9, 16, tzinfo=PS.IST)) == {}
+
+
+def test_lab_page(monkeypatch, tmp_path):
+    import pravin_lab as LAB
+    monkeypatch.setattr(LAB, "RESULTS_DIR", tmp_path)
+    c = TestClient(PS.create_app(lambda: None, password=""))
+    assert "has not run yet" in c.get("/lab").text
+    (tmp_path / "lab_NIFTY50.md").write_text("# Strategy lab: NIFTY50\n| a <b> |")
+    page = c.get("/lab").text
+    assert "Strategy lab: NIFTY50" in page and "&lt;b&gt;" in page

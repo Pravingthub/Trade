@@ -88,6 +88,19 @@ class Alert:
     data: dict | None = None     # setup alerts: the plan, so a Telegram button can log it
 
 
+OPTION_SPEC = {"NIFTY50": ("NIFTY", 50, "nearest weekly expiry"),
+               "BANKNIFTY": ("BANKNIFTY", 100, "current monthly expiry")}
+
+
+def option_line(iid: str, ref: float, direction: int) -> str:
+    """The option way to take an index setup: the at-the-money strike, exits set by the index levels."""
+    name, step, expiry = OPTION_SPEC.get(iid, (iid, 50, "nearest expiry"))
+    strike = round(ref / step) * step
+    kind = "CE" if direction == 1 else "PE"
+    return (f"Option way: BUY {name} {strike:,.0f} {kind} ({expiry}); exit it when {name} reaches the stop or "
+            "the target above, or by 15:15. Skip it if the bid-ask spread is wide.")
+
+
 @dataclass
 class Watcher:
     iid: str
@@ -183,7 +196,9 @@ class Watcher:
         ctx = B.SessionContext(self.day, bars, self.ctx.prev, self.ctx.cpr, self.ctx.pivots,
                                self.ctx.width_label, self.ctx.width_pct_rank, self.ctx.weekly_cpr, self.ctx.regime)
         out = []
-        for s in B.STRATEGIES:
+        import pravin_lab as LAB
+        lab = [x for x in LAB.STRATEGIES if x.id in self.validated]      # lab rules only once they passed
+        for s in list(B.STRATEGIES) + lab:
             ok = s.id in self.validated
             if not ok and not self.show_unvalidated:
                 continue
@@ -209,7 +224,9 @@ class Watcher:
                 lines.insert(0, "RISK GUARD: no new trades (" + "; ".join(gs["reasons"]) + ").")
             if not ok:
                 lines.insert(0, "NOT VALIDATED (information only).")
-            lines.append("Options: check strike liquidity, spread and time decay before acting.")
+            else:
+                lines.insert(0, "PAPER CANDIDATE: passed the 6-year test; now being proven on live days.")
+            lines.append(option_line(self.iid, ref, setup.direction))
             emitted = self._emit(f"setup-{s.id}", "setup", " ".join(lines), at)
             if emitted:
                 emitted[0].data = {"instrument": self.iid, "side": "long" if setup.direction == 1 else "short",
@@ -250,6 +267,8 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
         daily = daily[daily.index < today]
         rep = B.latest_results(iid) or {"results": []}
         validated = {r["strategy"]["id"] for r in rep["results"] if r["verdict"]["status"] == "candidate_for_paper_trading"}
+        import pravin_lab as LAB
+        validated |= LAB.candidates(iid)
         watchers[tok] = Watcher(iid, DEFAULT_INSTRUMENTS[iid][1], daily, today, validated, guard, lots.get(iid), show_unvalidated,
                                 paper=book, guard_fn=guard_fn)
         notify(f"Watching {DEFAULT_INSTRUMENTS[iid][1]}: CPR {watchers[tok].ctx.cpr.bottom:,.2f}–{watchers[tok].ctx.cpr.top:,.2f}; "
