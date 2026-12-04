@@ -4,5 +4,6 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 kiteconnect>=5.0        # Zerodha's official client (read-only use here)
 pypdf>=4.0              # reading official PDF releases
+scikit-learn>=1.4       # the deep search's model (pravin_deep)
 # Optional, only for the AI summary in the morning brief:
 # openai>=1.40

@@ -31,8 +31,8 @@ def test_hammer_at_s1_gives_a_long_with_the_stop_under_the_hammer():
     assert L.find_candle(ctx_from(rows, s1=90), {"family": "PIN", "where": "PIVOTS", "rr": 2.0}) is None   # not at a level
 
 
-def test_there_are_about_140_rules_with_unique_ids():
-    assert 130 <= len(L.STRATEGIES) <= 160 and len(L.BY_ID) == len(L.STRATEGIES)
+def test_there_are_about_170_rules_with_unique_ids():
+    assert 165 <= len(L.STRATEGIES) <= 180 and len(L.BY_ID) == len(L.STRATEGIES)
 
 
 def _six_years(token=256265):
@@ -108,3 +108,31 @@ def test_one_broken_rule_does_not_stop_the_lab():
     assert rep["errors"] == ["BROKEN"] and len(rep["results"]) == 2
     assert "could not run" in L.summary_text({"NIFTY50": rep})
     assert "could not finish" in L.summary_text({"NIFTY50": {"error": "x"}})
+
+
+def _bars_ctx(prices, **kw):
+    rows = [(p, p + 1, p - 1, p) for p in prices]
+    return ctx_from(rows, **kw)
+
+
+def test_trailing_exit_lets_a_winner_run_and_locks_it_in():
+    up = [100 + k for k in range(30)] + [129 - 3 * k for k in range(10)]    # runs 30 points, then falls back
+    ctx = _bars_ctx(up)
+    st = B.Setup(0, 1, 97.0, 1e9)
+    tr = L.simulate_exit(ctx, st, "X", 1, 0.0, "trail")
+    assert tr.exit_reason == "stop" and tr.exit > 115 and tr.r_gross > 5          # far more than a 2R target
+    tr2 = L.simulate_exit(ctx, st, "X", 1, 0.0, "close")
+    assert tr2.exit_reason in ("stop", "time", "session_end")
+
+
+def test_trailing_stop_moves_to_entry_after_one_r():
+    p = [100, 101, 102, 104.5, 104, 103, 101.5, 100.5, 99, 98, 97, 96]       # reaches +1R (stop 3 below), then fails
+    tr = L.simulate_exit(_bars_ctx(p), B.Setup(0, 1, 98.0, 1e9), "X", 1, 0.0, "trail")
+    assert tr.exit_reason == "stop" and tr.exit >= 101 - 1e-9                    # no loss once armed
+
+
+def test_slower_exit_rules_exist_and_alert_without_a_fixed_target():
+    ids = [s.id for s in L.STRATEGIES if s.params.get("exit")]
+    assert len(ids) == 28 and "ORB-15-TRAIL" in ids
+    import pravin_live as LV
+    assert "trailing" in LV.option_line("NIFTY50", 25_000, 1, True)

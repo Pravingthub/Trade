@@ -92,13 +92,14 @@ OPTION_SPEC = {"NIFTY50": ("NIFTY", 50, "nearest weekly expiry"),
                "BANKNIFTY": ("BANKNIFTY", 100, "current monthly expiry")}
 
 
-def option_line(iid: str, ref: float, direction: int) -> str:
+def option_line(iid: str, ref: float, direction: int, trailing: bool = False) -> str:
     """The option way to take an index setup: the at-the-money strike, exits set by the index levels."""
     name, step, expiry = OPTION_SPEC.get(iid, (iid, 50, "nearest expiry"))
     strike = round(ref / step) * step
     kind = "CE" if direction == 1 else "PE"
-    return (f"Option way: BUY {name} {strike:,.0f} {kind} ({expiry}); exit it when {name} reaches the stop or "
-            "the target above, or by 15:15. Skip it if the bid-ask spread is wide.")
+    when = "hits the (trailing) stop above" if trailing else "reaches the stop or the target above"
+    return (f"Option way: BUY {name} {strike:,.0f} {kind} ({expiry}); exit it when {name} {when}, or by 15:15. "
+            "Skip it if the bid-ask spread is wide.")
 
 
 @dataclass
@@ -217,6 +218,8 @@ class Watcher:
                      f"(signal candle closed at {ref:,.2f}).",
                      f"Stop {setup.stop:,.2f} · target {setup.target:,.2f} ({s.params.get('rr', 2):g}R).",
                      f"Underlying risk {abs(ref - setup.stop):,.2f} points."]
+            if s.params.get("exit") in LAB.EXIT_TEXT:                  # a trailing / hold-to-close rule
+                lines[1] = f"Stop {setup.stop:,.2f}. " + LAB.EXIT_TEXT[s.params["exit"]]
             if self.lot_size:
                 sz = position_size(self.guard.policy, ref, setup.stop, self.lot_size, "long" if setup.direction == 1 else "short")
                 lines.append(f"Size: {sz.lots} lot(s), ₹{sz.rupee_risk:,.0f} risk." if sz.ok else f"Size: NO TRADE ({sz.reason}).")
@@ -226,7 +229,7 @@ class Watcher:
                 lines.insert(0, "NOT VALIDATED (information only).")
             else:
                 lines.insert(0, "PAPER CANDIDATE: passed the 6-year test; now being proven on live days.")
-            lines.append(option_line(self.iid, ref, setup.direction))
+            lines.append(option_line(self.iid, ref, setup.direction, bool(s.params.get("exit"))))
             emitted = self._emit(f"setup-{s.id}", "setup", " ".join(lines), at)
             if emitted:
                 emitted[0].data = {"instrument": self.iid, "side": "long" if setup.direction == 1 else "short",

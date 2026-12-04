@@ -103,6 +103,63 @@ def _side_ok(ctx, d, close, side):
     return side == "any" or (d == 1 and close > ctx.cpr.pivot) or (d == -1 and close < ctx.cpr.pivot)
 
 
+# ====================================================================== slower exits
+def simulate_exit(ctx, st: B.Setup, sid: str, qty: int, slippage: float, mode: str) -> B.Trade | None:
+    """Like pravin_backtest.simulate, but with no fixed target:
+      close  keep the stop, otherwise hold to 15:15
+      trail  at +1R move the stop to entry, then trail it under (over) the last 3 finished candles
+    Stop first when a candle could have hit both; a gap through the stop fills at the open."""
+    f = feats(ctx)
+    t, o, h, lo, c = f["t"], f["o"], f["h"], f["l"], f["c"]
+    k = st.signal_bar + 1
+    if k >= f["n"] or t[k] >= B.EXIT_TIME:
+        return None
+    d = st.direction
+    entry = o[k] + d * slippage
+    risk = (entry - st.stop) * d
+    if risk <= 0:
+        return None
+    stop, armed = st.stop, False
+    exit_px = reason = exit_k = None
+    for j in range(k, f["n"]):
+        if t[j] >= B.EXIT_TIME:
+            exit_px, reason, exit_k = o[j] - d * slippage, "time", j
+            break
+        if (lo[j] <= stop) if d == 1 else (h[j] >= stop):
+            gap = (o[j] < stop) if d == 1 else (o[j] > stop)
+            exit_px, reason, exit_k = (o[j] if gap else stop) - d * slippage, "stop", j
+            break
+        if mode == "trail":
+            if not armed and ((h[j] - entry) * d >= risk if d == 1 else (entry - lo[j]) >= risk):
+                armed, stop = True, max(stop, entry) if d == 1 else min(stop, entry)
+            if armed and j - 2 >= k:
+                ref = lo[j - 2:j + 1].min() if d == 1 else h[j - 2:j + 1].max()
+                stop = max(stop, ref) if d == 1 else min(stop, ref)
+    if exit_px is None:
+        exit_px, reason, exit_k = c[-1] - d * slippage, "session_end", f["n"] - 1
+    gross = (exit_px - entry) * d * qty
+    buy, sell = (entry, exit_px) if d == 1 else (exit_px, entry)
+    ch = B.futures_charges(buy * qty, sell * qty, ctx.day)["total"]
+    idx = ctx.bars.index
+    return B.Trade(sid, ctx.day, d, str(idx[k]), entry, st.stop, float("nan"), str(idx[exit_k]), exit_px, reason, qty,
+                   risk, gross, ch, gross - ch, (exit_px - entry) * d / risk, (gross - ch) / (risk * qty),
+                   ctx.regime, ctx.width_label)
+
+
+def run_rule(s: B.Strategy, contexts, qty: int, slippage: float = 1.0) -> list[B.Trade]:
+    mode = s.params.get("exit")
+    if mode not in ("close", "trail"):
+        return B.run(s, contexts, qty, slippage)
+    out = []
+    for ctx in contexts:
+        st = s.find(ctx, s.params)
+        if st:
+            tr = simulate_exit(ctx, st, s.id, qty, slippage, mode)
+            if tr:
+                out.append(tr)
+    return out
+
+
 # ====================================================================== rule families
 def find_candle(ctx, p) -> B.Setup | None:
     f = feats(ctx)
@@ -288,9 +345,36 @@ def _build() -> list[B.Strategy]:
                                 "Opened beyond the CPR, retested it and held" + (" (with the daily trend)" if trend else ""),
                                 "A held retest of the CPR after an open beyond it continues the open's direction.",
                                 find_pullback, {"rr": rr, "with_trend": trend}))
+    # slower exits: the same entries, but let winners run (costs are fixed, bigger moves need less edge)
+    names = {"close": "hold to 15:15 with the stop", "trail": "trail the stop after +1R"}
+    for ex in ("close", "trail"):
+        for minutes in (15, 30):
+            for narrow in (False, True):
+                S.append(B.Strategy(f"ORB-{minutes}{'-NARROW' if narrow else ''}-{ex.upper()}", "1.0",
+                                    f"{minutes}-minute opening range breakout" + (" on narrow-CPR days" if narrow else "")
+                                    + f", {names[ex]}", "Breakout days that trend pay for many small losers.",
+                                    find_orb, {"minutes": minutes, "narrow": narrow, "rr": 10.0, "exit": ex}))
+        for trend in (False, True):
+            S.append(B.Strategy(f"IB-{'TREND-' if trend else ''}{ex.upper()}", "1.0",
+                                "First-hour breakout" + (" with the daily trend" if trend else "") + f", {names[ex]}",
+                                "A first-hour break can run all afternoon.",
+                                find_ib, {"with_trend": trend, "rr": 10.0, "exit": ex}))
+            S.append(B.Strategy(f"PULLBACK-{'TREND-' if trend else ''}{ex.upper()}", "1.0",
+                                "Held CPR retest" + (" with the daily trend" if trend else "") + f", {names[ex]}",
+                                "A held retest after an open beyond the CPR can become a trend day.",
+                                find_pullback, {"rr": 10.0, "with_trend": trend, "exit": ex}))
+        for fam in ("PIN", "ENGULF", "STAR"):
+            for where in ("CPR", "ANY"):
+                S.append(B.Strategy(f"CANDLE-{fam}-{where}-{ex.upper()}", "1.0",
+                                    _candle_name(fam, where, "any") + f", {names[ex]}",
+                                    "A turn at a level can become the day's move.",
+                                    find_candle, {"family": fam, "where": where, "rr": 10.0, "exit": ex}))
     return S
 
 
+EXIT_TEXT = {"close": "No fixed target: keep the stop and exit by 15:15.",
+             "trail": "No fixed target: at +1R move the stop to entry, then trail it under (over) the last 3 "
+                      "5-minute candles; exit by 15:15."}
 STRATEGIES = _build()
 BY_ID = {s.id: s for s in STRATEGIES}
 
@@ -335,7 +419,7 @@ def run_lab(daily, intraday, qty: int, slippage: float = 1.0, strategies=None, l
     rows, stage1 = [], []
     for k, s in enumerate(strategies, 1):
         try:
-            t_in = B.run(s, ins, qty, slippage)
+            t_in = run_rule(s, ins, qty, slippage)
         except Exception as e:                  # one faulty rule must not stop the other 143
             rows.append(_row(s, 1, "error", f"rule failed to run: {type(e).__name__}: {str(e)[:100]}"))
             continue
@@ -352,8 +436,8 @@ def run_lab(daily, intraday, qty: int, slippage: float = 1.0, strategies=None, l
     stage2 = []
     for s, t_in, m_in in stage1:
         try:
-            t_oos = B.run(s, oos, qty, slippage)
-            slip2 = B.metrics(B.run(s, oos, qty, slippage * 2), len(oos))
+            t_oos = run_rule(s, oos, qty, slippage)
+            slip2 = B.metrics(run_rule(s, oos, qty, slippage * 2), len(oos))
         except Exception as e:
             rows.append(_row(s, 2, "error", f"rule failed to run: {type(e).__name__}: {str(e)[:100]}", m_in))
             continue
@@ -375,7 +459,7 @@ def run_lab(daily, intraday, qty: int, slippage: float = 1.0, strategies=None, l
         stage2.append((s, m_in, m_oos, pval, ytxt))
     for s, m_in, m_oos, pval, ytxt in stage2:
         try:
-            m_h = B.metrics(B.run(s, hold, qty, slippage), len(hold))
+            m_h = B.metrics(run_rule(s, hold, qty, slippage), len(hold))
         except Exception as e:
             rows.append(_row(s, 4, "error", f"rule failed to run: {type(e).__name__}: {str(e)[:100]}", m_in, m_oos))
             continue

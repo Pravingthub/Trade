@@ -619,10 +619,11 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
 
         import pravin_lab as LAB
         parts = []
-        for iid in ("NIFTY50", "BANKNIFTY"):
-            f = LAB.RESULTS_DIR / f"lab_{iid}.md"
-            parts.append(f"<pre style='white-space:pre-wrap;font-size:13px'>{escape(f.read_text())}</pre>" if f.exists()
-                         else f"<p>{iid}: the lab has not run yet.</p>")
+        for kind, label in (("lab", "the lab"), ("deep", "the deep search")):
+            for iid in ("NIFTY50", "BANKNIFTY"):
+                f = LAB.RESULTS_DIR / f"{kind}_{iid}.md"
+                parts.append(f"<pre style='white-space:pre-wrap;font-size:13px'>{escape(f.read_text())}</pre>"
+                             if f.exists() else f"<p>{iid}: {label} has not run yet.</p>")
         return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><title>Vriddhi lab</title>"
                 "<body style='font-family:system-ui;background:#0e1116;color:#e6e6e6;padding:16px;max-width:1100px;margin:auto'>"
                 "<p><a style='color:#9ab' href='/'>← Live desk</a></p><h2>Strategy lab</h2>" + "".join(parts))
