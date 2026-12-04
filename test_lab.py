@@ -87,3 +87,24 @@ def test_report_saved_and_holdout_use_remembered(tmp_path):
     assert L.latest("NIFTY50", tmp_path)["holdout_first_used"] == first and "Holdout first used" in md2
     assert L.candidates("NIFTY50", tmp_path) == set()
     assert "No rule survived" in L.summary_text({"NIFTY50": rep})
+
+
+def test_session_without_its_opening_candles_is_skipped_not_a_crash():
+    rows = [(100, 101, 99, 100.5)] * 20
+    ctx = ctx_from(rows)
+    ctx.bars.index = ctx.bars.index + timedelta(minutes=45)          # first candle at 10:00
+    ctx.prev["close"] = 95                                             # a 5% gap
+    for sid in ("GAPFADE-0.3", "ORB-15-2R", "IB-1.5R"):
+        assert L.BY_ID[sid].find(ctx, L.BY_ID[sid].params) is None
+
+
+def test_one_broken_rule_does_not_stop_the_lab():
+    d, i = _six_years()
+
+    def broken(ctx, p):
+        raise ValueError("boom")
+    rep = L.run_lab(d, i, 65, strategies=[B.Strategy("BROKEN", "1", "x", "x", broken, {}), L.BY_ID["ORB-15-2R"]],
+                    log=lambda m: None)
+    assert rep["errors"] == ["BROKEN"] and len(rep["results"]) == 2
+    assert "could not run" in L.summary_text({"NIFTY50": rep})
+    assert "could not finish" in L.summary_text({"NIFTY50": {"error": "x"}})

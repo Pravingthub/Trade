@@ -185,6 +185,8 @@ def find_gap_fade(ctx, p) -> B.Setup | None:
     if abs(gap) < p["gap_pct"] or (p.get("not_narrow") and ctx.width_label == "narrow"):
         return None
     m, end = _first_minutes(f, 15)
+    if not m:                                   # session without its opening candles (special sessions)
+        return None
     orh, orl = f["h"][m].max(), f["l"][m].min()
     d = -1 if gap > 0 else 1
     for k in _signal_bars(f):
@@ -332,7 +334,11 @@ def run_lab(daily, intraday, qty: int, slippage: float = 1.0, strategies=None, l
     ins, oos, hold = B.split(contexts)
     rows, stage1 = [], []
     for k, s in enumerate(strategies, 1):
-        t_in = B.run(s, ins, qty, slippage)
+        try:
+            t_in = B.run(s, ins, qty, slippage)
+        except Exception as e:                  # one faulty rule must not stop the other 143
+            rows.append(_row(s, 1, "error", f"rule failed to run: {type(e).__name__}: {str(e)[:100]}"))
+            continue
         m_in = B.metrics(t_in, len(ins))
         if m_in["trades"] < 30:
             rows.append(_row(s, 1, "rejected", f"only {m_in['trades']} trades in discovery", m_in))
@@ -345,9 +351,13 @@ def run_lab(daily, intraday, qty: int, slippage: float = 1.0, strategies=None, l
     alpha = 0.05 / max(1, len(stage1))
     stage2 = []
     for s, t_in, m_in in stage1:
-        t_oos = B.run(s, oos, qty, slippage)
+        try:
+            t_oos = B.run(s, oos, qty, slippage)
+            slip2 = B.metrics(B.run(s, oos, qty, slippage * 2), len(oos))
+        except Exception as e:
+            rows.append(_row(s, 2, "error", f"rule failed to run: {type(e).__name__}: {str(e)[:100]}", m_in))
+            continue
         m_oos = B.metrics(t_oos, len(oos))
-        slip2 = B.metrics(B.run(s, oos, qty, slippage * 2), len(oos))
         v = B.verdict(m_oos, slip2)
         pval = _one_sided_p(_r(t_oos))
         if v["status"] != "candidate_for_paper_trading":
@@ -364,14 +374,18 @@ def run_lab(daily, intraday, qty: int, slippage: float = 1.0, strategies=None, l
             continue
         stage2.append((s, m_in, m_oos, pval, ytxt))
     for s, m_in, m_oos, pval, ytxt in stage2:
-        m_h = B.metrics(B.run(s, hold, qty, slippage), len(hold))
+        try:
+            m_h = B.metrics(B.run(s, hold, qty, slippage), len(hold))
+        except Exception as e:
+            rows.append(_row(s, 4, "error", f"rule failed to run: {type(e).__name__}: {str(e)[:100]}", m_in, m_oos))
+            continue
         if m_h["trades"] and m_h["expectancy_r"] > 0 and m_h["net"] > 0:
             rows.append(_row(s, 4, "candidate_for_paper_trading", f"passed all four; {ytxt}; p={pval:.4f}",
                              m_in, m_oos, m_h))
         else:
             rows.append(_row(s, 4, "rejected", "lost money on the holdout" if m_h["trades"] else "no holdout trades",
                              m_in, m_oos, m_h))
-    order = {"candidate_for_paper_trading": 0, "rejected": 1}
+    order = {"candidate_for_paper_trading": 0, "rejected": 1, "error": 2}
     rows.sort(key=lambda r: (order[r["status"]], -r["stage"], -((r["out_of_sample"] or r["in_sample"] or {})
                                                              .get("expectancy_r") or -9)))
     return {"generated_at": datetime.now(IST).isoformat(timespec="seconds"), "sessions": len(contexts),
@@ -380,6 +394,7 @@ def run_lab(daily, intraday, qty: int, slippage: float = 1.0, strategies=None, l
                         "holdout": [str(hold[0].day), str(hold[-1].day)]},
             "tested": len(strategies), "through_discovery": len(stage1), "through_confirmation": len(stage2),
             "candidates": [r["id"] for r in rows if r["status"] == "candidate_for_paper_trading"],
+            "errors": [r["id"] for r in rows if r["status"] == "error"],
             "bonferroni_alpha": alpha,
             "assumptions": {"qty": qty, "slippage_points_per_side": slippage, "charges_as_of": B.CHARGES_AS_OF},
             "results": rows}
@@ -401,7 +416,7 @@ def to_markdown(iid: str, rep: dict, holdout_first_used: str | None = None) -> s
           "|---|---|---|---|---|---|---|"]
     for r in rep["results"][:40]:
         i, o, h = r["in_sample"] or {}, r["out_of_sample"] or {}, r["holdout"] or {}
-        L.append(f"| {r['name']} (`{r['id']}`) | {'✅ candidate' if r['status'] != 'rejected' else 'rejected'} | "
+        L.append(f"| {r['name']} (`{r['id']}`) | {'✅ candidate' if r['status'] == 'candidate_for_paper_trading' else r['status']} | "
                  f"{r['stage']} | {i.get('trades', '—')} / {f(i.get('expectancy_r'))} | {o.get('trades', '—')} / "
                  f"{f(o.get('expectancy_r'))} / {f(o.get('profit_factor'))} | {f(h.get('expectancy_r'))} | {r['reason']} |")
     if len(rep["results"]) > 40:
@@ -449,7 +464,13 @@ def summary_text(reps: dict[str, dict]) -> str:
             o = r["out_of_sample"] or {}
             L.append(f"  ✅ {r['name']}: {o.get('trades')} trades, {o.get('win_rate_pct', 0):.0f}% wins, "
                      f"{o.get('expectancy_r', 0):+.2f}R a trade after costs")
-    if not any(rep.get("candidates") for rep in reps.values()):
+    ran = [r for r in reps.values() if "error" not in r]
+    errs = sum(len(r.get("errors", [])) for r in ran)
+    if errs:
+        L.append(f"⚠️ {errs} rule(s) could not run; the report lists them. Tell Claude.")
+    if not ran:
+        L.append("The lab could not finish, so there is no verdict yet.")
+    elif not any(rep.get("candidates") for rep in ran):
         L.append("No rule survived every test. That is a real answer: none of these would have made money reliably.")
     else:
         L.append("Candidates now appear on the desk and Telegram as PAPER CANDIDATE trades, with exact entry, stop and target.")
