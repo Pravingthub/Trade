@@ -101,7 +101,7 @@ def test_full_first_day_setup(tmp_path):
     assert s["Instruments"]["status"] == "pass" and store.meta()["lot_sizes"] == {"NIFTY50": 65, "BANKNIFTY": 30}
     assert s["History"]["status"] == "pass" and "NIFTY50 5minute" in s["History"]["detail"]
     assert not store.load("NIFTY50", "5minute").empty and not store.load("BANKNIFTY", "day").empty
-    assert s["Data checks"]["status"] == "pass" and "differ by at most 0.000%" in s["Data checks"]["detail"]
+    assert s["Data checks"]["status"] == "pass" and "agree within 0.00%" in s["Data checks"]["detail"]
     assert s["Levels to compare"]["status"] == "check" and "Pivot" in s["Levels to compare"]["detail"]
     assert s["Option chain"]["status"] == "check" and "call wall" in s["Option chain"]["detail"]
     assert s["Backtests"]["status"] == "pass" and (tmp_path / "results" / "backtest_NIFTY50.json").exists()
@@ -171,3 +171,16 @@ def test_zero_open_interest_is_reported_not_crashed():
     rows = [D.Row(25000, 0, 0), D.Row(25100, 0, 0)]
     a = D.analyse(rows, 25010, 100)
     assert a["available"] is False and "no open interest" in a["reason"]
+
+
+def test_one_odd_old_day_is_named_not_failed(tmp_path):
+    class OneOddDay(Zerodha):
+        def historical_data(self, token, start, end, interval):
+            rows = super().historical_data(token, start, end, interval)
+            if interval == "day" and token == 256265 and len(rows) > 300:
+                rows[100] = {**rows[100], "high": rows[100]["high"] * 1.009}     # one bad day years ago
+            return rows
+    st, s, _, _ = run_setup(tmp_path, OneOddDay(), years=2.4)
+    dc = s["Data checks"]
+    assert dc["status"] == "pass" and "1 odd day(s)" in dc["detail"] and "0.9" in dc["detail"]
+    assert "NIFTY50: last 60 sessions" in dc["detail"]

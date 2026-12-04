@@ -32,11 +32,11 @@ command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh |
 tailscale up --hostname vriddhi
 tailscale serve --bg 8000
 
-echo "== 7/7 firewall: nothing open to the internet except SSH"
+echo "== 7/7 firewall: nothing open to the internet except SSH (your Tailscale devices are let in)"
 if [ -f /etc/iptables/rules.v4 ] || curl -fs -m 2 -H "Authorization: Bearer Oracle" http://169.254.169.254/opc/v2/instance/ >/dev/null; then
   echo "   Oracle Cloud: its own firewall already allows only SSH (ufw is not used on Oracle images)"
 else
-  apt-get install -y -q ufw && ufw allow OpenSSH >/dev/null && ufw --force enable >/dev/null
+  apt-get install -y -q ufw && ufw allow OpenSSH >/dev/null && ufw allow in on tailscale0 >/dev/null && ufw --force enable >/dev/null
 fi
 
 IP=$(curl -4 -fsS https://api.ipify.org || curl -4 -fsS https://ifconfig.me || echo "see DigitalOcean")

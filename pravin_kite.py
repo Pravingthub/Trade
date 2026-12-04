@@ -18,6 +18,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -47,15 +48,23 @@ DEFAULT_INSTRUMENTS = {          # our id -> (exchange, Kite tradingsymbol)
 
 # ---------------------------------------------------------------- config
 def load_env(path: Path = ROOT / ".env") -> dict:
-    """Minimal .env reader (KEY=VALUE lines). Real environment variables win."""
+    """Minimal .env reader (KEY=VALUE lines). Real environment variables win.
+    A note after the value ("KEY=value   # explanation") is not part of the value: a '#' with a space
+    before it starts a note. Quote a value that must contain " #"."""
     out = {}
     if path.exists():
         for line in path.read_text().splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                out[k.strip()] = v.strip().strip('"').strip("'")
-    out.update({k: v for k, v in os.environ.items() if k.startswith(("KITE_", "PRAVIN_", "TELEGRAM_", "OPENAI_", "AI_", "FRED_"))})
+                v = v.strip()
+                if v[:1] in ("'", '"') and v[0] in v[1:]:
+                    v = v[1:v.index(v[0], 1)]                  # quoted: keep everything inside
+                else:
+                    v = re.split(r"\s#", v, maxsplit=1)[0].strip() if not v.startswith("#") else ""
+                out[k.strip()] = v
+    out.update({k: v for k, v in os.environ.items()
+                if k.startswith(("KITE_", "PRAVIN_", "TELEGRAM_", "OPENAI_", "AI_", "FRED_", "VRIDDHI_"))})
     return out
 
 
@@ -352,6 +361,15 @@ class StoreProvider:
         if m is not None and not m.empty:
             return (m.index[-1] + pd.Timedelta(minutes=5)).to_pydatetime()
         return datetime.combine(self._daily[iid].index[-1], datetime.min.time(), IST)
+
+    def daily_vs_intraday(self, iid) -> pd.DataFrame:
+        """Per session: how far the daily candle is from the one rebuilt from 5-minute candles, as a % of
+        the close (the largest of the high, low and close gaps). Sessions with no 5-minute data have NaN."""
+        d = self._daily[iid]
+        rebuilt = daily_from_intraday(self._intraday[iid])
+        j = d[["high", "low", "close"]].join(rebuilt[["high", "low", "close"]], rsuffix="_5m", how="left")
+        gap = pd.concat([(j[c] - j[c + "_5m"]).abs() for c in ("high", "low", "close")], axis=1).max(axis=1, skipna=False)
+        return (gap / j["close"] * 100).rename("gap_pct").to_frame()
 
     def daily_from_intraday_check(self, iid) -> pd.DataFrame:
         """Compare Kite daily candles with daily bars rebuilt from 5-minute data.

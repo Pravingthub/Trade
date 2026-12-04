@@ -173,3 +173,20 @@ def test_dashboard_builds_from_real_data_store(tmp_path, monkeypatch, store_prov
     assert data["status"]["data_mode"] == "historical"
     assert {i["meta"]["id"] for i in data["instruments"]} == {"NIFTY50", "BANKNIFTY"}
     assert data["instruments"][0]["session"]["vwap"]["value"] is None     # index: no volume, never faked
+
+
+def test_env_notes_after_values_are_ignored(tmp_path, monkeypatch):
+    for k in ("KITE_CLIENT_ID", "VRIDDHI_PASSWORD", "VRIDDHI_URL", "TELEGRAM_CHAT_ID"):
+        monkeypatch.delenv(k, raising=False)
+    f = tmp_path / ".env"
+    f.write_text("KITE_CLIENT_ID=NSP619 # your Zerodha login ID, e.g. AB1234\n"
+                 "VRIDDHI_PASSWORD=pa#ss  \n"
+                 'VRIDDHI_URL="https://x.ts.net"  # used at 08:15\n'
+                 "TELEGRAM_CHAT_ID=            # chat id\n"
+                 "# KITE_API_KEY=commented\n")
+    import pravin_kite as K
+    env = K.load_env(f)
+    assert env["KITE_CLIENT_ID"] == "NSP619"
+    assert env["VRIDDHI_PASSWORD"] == "pa#ss"          # a '#' inside a value (no space before it) is kept
+    assert env["VRIDDHI_URL"] == "https://x.ts.net"
+    assert env["TELEGRAM_CHAT_ID"] == "" and "KITE_API_KEY" not in env

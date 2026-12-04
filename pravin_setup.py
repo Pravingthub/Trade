@@ -27,6 +27,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 STATUS = ROOT / "data" / "setup.json"
 _lock = threading.Lock()
+RECENT_SESSIONS = 60          # today's levels and alerts come from these: they must be right
+RECENT_WARN_PCT = 0.15
+RECENT_FAIL_PCT = 0.5
+ODD_DAY_PCT = 0.25            # an older session counts as odd above this
 STEPS = ["Zerodha login", "Instruments", "History", "Data checks", "Levels to compare", "Option chain",
          "Backtests", "NSE files", "Summary desk"]
 
@@ -171,27 +175,46 @@ def run(kite=None, *, path: Path = STATUS, store=None, years: float = 6.0, today
                             for (i, iv), v in got.items())
         r.step("History", "fail" if failed else "pass", summary)
 
-        # 4. data checks
+        # 4. data checks: strict on recent sessions (what today's levels and alerts use); for the older
+        # years, count and name the odd days instead of failing on the single worst one.
         try:
             prov = K.StoreProvider(store)
-            notes, worst = [], 0.0
+            notes, level = [], "pass"
+            rank = {"pass": 0, "warn": 1, "fail": 2}
             for iid in tokens:
                 d = store.load(iid, "day")
                 if d.empty:
                     notes.append(f"{iid}: no daily data")
-                    worst = max(worst, 99.0)
+                    level = "fail"
                     continue
-                gap = prov.daily_from_intraday_check(iid)
-                pct = float(max(gap) / float(d["close"].iloc[-1]) * 100) if len(gap) else 0.0
-                worst = max(worst, pct)
+                g = prov.daily_vs_intraday(iid)["gap_pct"]
+                recent, older = g.iloc[-RECENT_SESSIONS:], g.iloc[:-RECENT_SESSIONS]
+                r_missing = int(recent.isna().sum())
+                r_worst = float(recent.max(skipna=True)) if recent.notna().any() else 0.0
+                odd = older[older > ODD_DAY_PCT].sort_values(ascending=False)
+                o_missing = int(older.isna().sum())
                 last = d.index[-1]
                 last_d = last.date() if hasattr(last, "date") else last
                 lag = (today - last_d).days
-                notes.append(f"{iid}: last session {last_d:%d %b}, 5-min vs daily differ by at most {pct:.3f}%")
+                lvl = ("fail" if r_worst > RECENT_FAIL_PCT or r_missing > 1 or lag > 4 else
+                       "warn" if r_worst > RECENT_WARN_PCT or r_missing or len(odd) + o_missing > 0.02 * max(len(older), 1)
+                       else "pass")
+                level = max(level, lvl, key=rank.get)
+                text = (f"{iid}: last {len(recent)} sessions (to {last_d:%d %b}) agree within {r_worst:.2f}%"
+                        + (f", {r_missing} without 5-minute data" if r_missing else "")
+                        + f"; older {len(older):,} sessions: {len(odd)} odd day(s) over {ODD_DAY_PCT}%")
+                if len(odd):
+                    text += " (" + ", ".join(f"{t:%d %b %Y} {v:.2f}%" for t, v in odd.head(5).items()) + \
+                            (", …" if len(odd) > 5 else "") + ")"
+                if o_missing:
+                    text += f", {o_missing} without 5-minute data"
                 if lag > 4:
-                    worst = max(worst, 1.0)
-                    notes.append(f"{iid}: last stored session is {lag} days old")
-            r.step("Data checks", "pass" if worst < 0.05 else "warn" if worst < 0.5 else "fail", "; ".join(notes))
+                    text += f"; last stored session is {lag} days old"
+                notes.append(text)
+            if level != "fail" and notes:
+                notes.append("Odd days are usually special sessions or gaps in Zerodha's 5-minute history: "
+                             "they only affect backtests of those days, not today's levels")
+            r.step("Data checks", level, "; ".join(notes))
         except Exception as e:
             r.step("Data checks", "fail", f"Could not check the data ({_short(e)}).")
 

@@ -21,7 +21,6 @@ import asyncio
 import hashlib
 import hmac
 import json
-import os
 import threading
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -507,7 +506,9 @@ def _cookie(password: str) -> str:
 
 def create_app(get_engine, kite_factory=None, password: str | None = None):
     app = FastAPI(title="Vriddhi live desk")
-    password = password if password is not None else os.environ.get("VRIDDHI_PASSWORD")
+    if password is None:                               # the server's .env, read the same way as the Kite keys
+        from pravin_kite import load_env
+        password = load_env().get("VRIDDHI_PASSWORD") or None
 
     def authed(cookies) -> bool:
         return not password or cookies.get("vt") == _cookie(password)
@@ -735,7 +736,7 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
     from pravin_kite import load_env, load_token
     from pravin_schedule import trading_calendar
     cal, done, tg = trading_calendar(), set(), NT.from_env()
-    url = os.environ.get("VRIDDHI_URL", "")
+    url = load_env().get("VRIDDHI_URL", "").rstrip("/")
     S.clear_interrupted()                                # a restart mid-setup leaves "running" behind
     while True:
         now = datetime.now(IST)
