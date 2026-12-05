@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import math
 import threading
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -122,6 +123,9 @@ class Engine:
     catching_up: bool = False
     review_day: date | None = None                    # "review": a closed session shown from stored candles
     open_sugg: dict = field(default_factory=dict)     # live suggestions still being followed: id -> plan
+    kite: object = None                               # live only: for option quotes
+    kite_key: str | None = None                       # the public API key: lets "Buy in Kite" pre-fill an order
+    _nfo: dict = field(default_factory=dict)          # {"day": date, "rows": [...]}: NFO instruments, once a day
     caught_up: dict = field(default_factory=dict)      # iid -> number of earlier candles replayed
 
     def price(self, iid: str, ts: datetime, px: float) -> list[AlertRec]:
@@ -144,6 +148,32 @@ class Engine:
                     out.append(self._alert(w, Alert(f"driver-{iid}-{k}-{ts:%H%M}", "driver", text, ts)))
             self.version += 1
             return out
+
+    ACT_FOR_MIN = 20                                   # a TRADE NOW card stays up this long, unless answered
+
+    def _action(self, now: datetime, inst: list[dict]) -> dict:
+        """One answer to "what do I do right now?" for the top of the desk."""
+        for r in self.alerts:
+            if r.kind != "setup" or r.status != "open" or not (r.data or {}).get("headline"):
+                continue
+            age = (now - datetime.fromisoformat(r.at)).total_seconds()
+            if 0 <= age <= self.ACT_FOR_MIN * 60:
+                o = r.data["option_plan"]
+                return {"type": "trade", "id": r.id, "demo": self.mode != "live", "headline": r.data["headline"],
+                        "setup": r.data.get("name") or r.data.get("setup"), "at": r.at, "age_s": age,
+                        "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
+                                  "target": r.data["target"], "instrument": r.data["instrument"]},
+                        "option": o, "text": r.text}
+        if self.mode in ("review", "idle"):
+            return {"type": "closed", "headline": "Market closed",
+                    "lines": ["The desk goes live at 09:10 on the next trading day, after your Zerodha login."]}
+        lines = []
+        for i in inst:
+            st = {"LONG_BIAS": "leaning long", "SHORT_BIAS": "leaning short", "NEUTRAL": "no bias",
+                  "STAND_ASIDE": "stand aside", "DONE_FOR_DAY": "done for the day"}.get(i["stance"], i["stance"])
+            lines.append(f"{i['name']}: {st}" + (f" · price {i['vs_cpr']} the CPR" if i.get("vs_cpr") else ""))
+        lines.append("A TRADE NOW appears here (with sound) only when a rule that passed the lab triggers.")
+        return {"type": "none", "headline": "NO TRADE · wait", "lines": lines}
 
     def _follow(self, iid: str, ts: datetime, px: float) -> None:
         """Did each live suggestion reach its target or stop first (or close at 15:15)?"""
@@ -219,12 +249,71 @@ class Engine:
         name = next((n for n, i in self.futures.items() if i == iid), None)
         return T.bars(self.of_rows.get(name, [])) if name else []
 
+    OPT = {"NIFTY50": ("NIFTY", 50, 65), "BANKNIFTY": ("BANKNIFTY", 100, 30)}
+
+    def _option_for(self, w: Watcher, ref: float, d: int, stop: float, target: float, at: datetime) -> dict | None:
+        """The exact option to buy for an index setup, with premium entry, stop and target."""
+        import pravin_edges as E
+        import pravin_trades as TR
+        name, step, lot0 = self.OPT.get(w.iid, (w.iid, 50, 1))
+        lot = int(w.lot_size or lot0)
+        kind = "CE" if d == 1 else "PE"
+        strike = round(ref / step) * step
+        sigma = (self.vix or 13.0) / 100
+        today = at.astimezone(IST).date()
+        symbol, expiry, premium, estimated = None, None, None, True
+        if self.kite is not None:
+            try:
+                if self._nfo.get("day") != today:
+                    self._nfo = {"day": today, "rows": [r for r in self.kite.instruments("NFO")
+                                                        if r.get("name") in ("NIFTY", "BANKNIFTY")
+                                                        and r.get("instrument_type") in ("CE", "PE")]}
+                rows = [r for r in self._nfo["rows"] if r["name"] == name and r["instrument_type"] == kind
+                        and r["expiry"] >= today]
+                if rows:
+                    expiry = min(r["expiry"] for r in rows)
+                    near = [r for r in rows if r["expiry"] == expiry]
+                    best = min(near, key=lambda r: abs(float(r["strike"]) - ref))
+                    strike, symbol, lot = float(best["strike"]), best["tradingsymbol"], int(best.get("lot_size") or lot)
+                    q = self.kite.quote([f"NFO:{symbol}"])[f"NFO:{symbol}"]
+                    ask = next((float(x["price"]) for x in (q.get("depth") or {}).get("sell", []) if x.get("price")), 0.0)
+                    premium, estimated = (ask or float(q.get("last_price") or 0)) or None, False
+            except Exception as e:                     # quotes trouble: fall back to an estimate, clearly marked
+                print("option quote failed:", e)
+        if expiry is None:                             # estimate: NIFTY's next Tuesday expiry
+            expiry = today + timedelta(days=(1 - today.weekday()) % 7 or 7)
+        T = max((expiry - today).days, 0.3) / 365
+        if premium is None:
+            premium = E.bs(ref, strike, T, sigma, kind)
+        d1 = (math.log(ref / strike) + (sigma * sigma / 2) * T) / (sigma * math.sqrt(T))
+        delta = 0.5 * (1 + math.erf(d1 / math.sqrt(2)))
+        delta = delta if kind == "CE" else 1 - delta
+        plan = TR.option_plan(ref, stop, target, d, premium, delta, lot, self.policy.risk_budget)
+        plan.update(symbol=symbol or f"{name} {strike:,.0f} {kind}", strike=strike, type=kind, expiry=str(expiry),
+                    name=name, estimated=estimated)
+        tgt = f" · target ₹{plan['target']:,.2f}" if plan["target"] else " · trail the stop"
+        size = (f"{plan['qty']} qty ({max(plan['lots'], 1)} lot) · risk ₹{plan['risk_rs']:,.0f}" if not plan["over_budget"]
+                else f"1 lot ({lot}) risks ₹{plan['per_lot_risk']:,.0f}: above your ₹{self.policy.risk_budget:,.0f} limit")
+        plan["headline"] = (f"BUY {name} {strike:,.0f} {kind} ({expiry:%a %d %b}) · up to ₹{plan['premium']:,.2f} · "
+                            f"stop ₹{plan['stop']:,.2f}{tgt} · {size} · exit by 15:15"
+                            + (" · premiums ESTIMATED" if estimated else ""))
+        return plan
+
     def _alert(self, w: Watcher, a: Alert) -> AlertRec:
         if a.kind == "setup":
             a = enrich_setup(a, w.iid, a.at, (self.derivs_fn() if self.derivs_fn else {}) or {}, self._of_bars(w.iid))
             dl = self.drivers.line(self._drv_view(w.iid))
             if dl:
                 a.text += "\n• " + dl
+            data = a.data or {}
+            if data and (data.get("validated") or self.mode == "replay") and not self.catching_up:
+                try:
+                    d = 1 if data["side"] == "long" else -1
+                    plan = self._option_for(w, data["entry"], d, data["stop"], data["target"], a.at)
+                    data["option_plan"], data["headline"] = plan, plan["headline"]
+                    a.text = ("🟢 TRADE NOW: " if self.mode == "live" else "🟢 DEMO TRADE: ") + plan["headline"] + "\n" + a.text
+                except Exception as e:
+                    print("option plan failed:", e)
         aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
         rec = AlertRec(aid, a.kind, a.text, a.at.isoformat(), w.iid, a.data, "open" if a.kind == "setup" else None)
         self.alerts.appendleft(rec)
@@ -246,7 +335,7 @@ class Engine:
                 print("telegram failed:", e)
         return rec
 
-    def act(self, aid: str, action: str) -> str:
+    def act(self, aid: str, action: str, fill: float | None = None) -> str:
         """Screen buttons: same journal logging as the Telegram buttons."""
         import pravin_journal as J
         with self.lock:
@@ -257,7 +346,7 @@ class Engine:
                 return f"Already marked as {rec.status}."
             import pravin_trades as TR
             if self.con is not None and TR.get(self.con, aid):           # a recorded suggestion: one place for decisions
-                msg = TR.decide(self.con, aid, action, self.policy, self.paper)
+                msg = TR.decide(self.con, aid, action, self.policy, self.paper, fill)
                 if action in ("took", "skip") and not msg.startswith("Unknown"):
                     rec.status = "took" if action == "took" else "skipped"
                     self.version += 1
@@ -331,7 +420,8 @@ class Engine:
                              "chart": self._chart(iid, derivs)})
             age = (datetime.now(IST) - self.last_real_tick).total_seconds() if self.last_real_tick else None
             g = next(iter(self.watchers.values())).guard.status(now) if self.watchers else {}
-            return {"mode": self.mode, "review_day": str(self.review_day) if self.review_day else None,
+            action = self._action(now, inst)
+            return {"mode": self.mode, "action": action, "kite_key": self.kite_key, "review_day": str(self.review_day) if self.review_day else None,
                     "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
                     "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
                     "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
@@ -453,6 +543,10 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
         elif row.get("tradingsymbol") == "INDIA VIX":
             routes[int(row["instrument_token"])] = ("vix", "INDIA VIX")
     e.kite = kite
+    from pravin_kite import load_env
+    e.kite_key = load_env().get("KITE_API_KEY") or None
+    e._nfo = {"day": today, "rows": [r for r in nfo if r.get("name") in ("NIFTY", "BANKNIFTY")
+                                     and r.get("instrument_type") in ("CE", "PE")]}
     return e, routes
 
 
@@ -712,11 +806,16 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         import pravin_trades as TR
         form = {k: v[0] for k, v in parse_qs((await request.body()).decode()).items()}
         e = get_engine()
+        fill = None
+        try:
+            fill = float(form["fill"].replace(",", "")) if form.get("fill") else None
+        except ValueError:
+            fill = None
         if action in ("took", "skip"):
             if e is not None and any(r.id == sid for r in e.alerts):
-                msg = e.act(sid, action)                   # keeps the desk's buttons in step
+                msg = e.act(sid, action, fill)             # keeps the desk's buttons in step
             else:
-                msg = TR.decide(J.connect(), sid, action)
+                msg = TR.decide(J.connect(), sid, action, fill=fill)
         elif action == "close":
             try:
                 msg = TR.close_mine(J.connect(), sid, float(form.get("exit", "").replace(",", "")), form.get("notes", ""))
@@ -724,6 +823,8 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
                 msg = "Please enter a number."
         else:
             msg = "Unknown action."
+        if request.headers.get("x-desk") == "1":         # the desk's own buttons want the message, not a page
+            return JSONResponse({"message": msg})
         return RedirectResponse(f"/trades?msg={quote(msg)}", status_code=303)
 
     @app.get("/lab", response_class=HTMLResponse)

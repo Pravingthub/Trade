@@ -303,3 +303,43 @@ def test_desk_pages_are_never_cached_by_the_phone():
     c = TestClient(PS.create_app(lambda: None, password=""))
     assert c.get("/").headers.get("cache-control") == "no-store"
     assert c.get("/trades").headers.get("cache-control") == "no-store"
+
+
+def test_what_do_i_do_now_answer():
+    e, ticks = PS.replay_engine()
+    assert e.state()["action"]["type"] == "none" and "NO TRADE" in e.state()["action"]["headline"]
+    found = None
+    for ts, iid, px, _extra in ticks:
+        if iid in e.watchers:
+            e.price(iid, ts, px)
+        a = e.state()["action"]
+        if a["type"] == "trade":
+            found = a
+            break
+    assert found and found["demo"] is True
+    o = found["option"]
+    assert o["type"] in ("CE", "PE") and o["premium"] > 0 and o["stop"] < o["premium"] and o["qty"] % 65 == 0
+    assert found["headline"].startswith("BUY NIFTY") and "exit by 15:15" in found["headline"]
+    side = found["index"]["side"]
+    assert (o["type"] == "CE") == (side == "long")                      # calls for longs, puts for shorts
+    rec = next(r for r in e.alerts if r.id == found["id"])
+    assert rec.text.startswith("🟢 DEMO TRADE:")
+    e.act(found["id"], "skip")
+    assert e.state()["action"]["type"] != "trade" or e.state()["action"]["id"] != found["id"]
+    e.mode = "review"
+    assert e.state()["action"]["type"] in ("closed", "trade")
+
+
+def test_desk_buttons_get_a_message_not_a_page(monkeypatch, tmp_path):
+    import pravin_journal as J
+    import pravin_trades as TR
+    monkeypatch.setattr(J, "DB_PATH", tmp_path / "j.db")
+    TR.record(J.connect(), "z9", datetime(2026, 12, 9, 10, 0, tzinfo=PS.IST),
+              {"instrument": "NIFTY50", "side": "long", "entry": 1.0, "stop": 0.5, "target": 2.0, "qty": 65,
+               "option_plan": {"symbol": "NIFTYX", "premium": 100.0, "stop": 80.0, "target": 140.0, "qty": 65, "lot": 65}},
+              "x")
+    c = TestClient(PS.create_app(lambda: None, password=""))
+    r = c.post("/api/trades/z9/took", data={"fill": "101.5"}, headers={"x-desk": "1"})
+    assert r.json()["message"].startswith("Logged as taken") and TR.get(J.connect(), "z9")["my_entry"] == 101.5
+    page = (PS.ROOT / "live_template.html").read_text()
+    assert "[hidden]{display:none!important}" in page and "connect/basket" in page and "navigator.vibrate" in page

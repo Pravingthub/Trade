@@ -77,3 +77,24 @@ def test_paper_condor_appears_with_its_settled_result(tmp_path):
     rows = [dict(r) for r in con.execute("SELECT * FROM suggestions WHERE source='condor'")]
     assert all(r["outcome"] == "settled" and r["outcome_rs"] > 0 for r in rows)
     assert "PAPER CONDOR" in TR.page_html(con)
+
+
+def test_option_plan_turns_index_levels_into_premium_levels():
+    o = TR.option_plan(25_600, 25_560, 25_680, 1, premium=120.0, delta=0.5, lot=65)
+    assert o["stop"] == 100.0 and o["target"] == 160.0 and o["lots"] == 0 and o["over_budget"]   # ₹1,300 a lot > ₹1,000
+    o = TR.option_plan(25_600, 25_580, 25_640, 1, premium=120.0, delta=0.5, lot=65, risk_budget=2000)
+    assert o["stop"] == 110.0 and o["lots"] == 3 and o["qty"] == 195 and o["risk_rs"] == 1950
+
+
+def test_taking_the_option_way_records_premium_pnl():
+    con = J.connect(":memory:")
+    plan = {**PLAN, "option_plan": {"symbol": "NIFTY25D0925600CE", "strike": 25_600, "type": "CE", "expiry": "2026-12-15",
+                                    "premium": 120.0, "stop": 100.0, "target": 160.0, "qty": 65, "lot": 65, "risk_rs": 1300}}
+    TR.record(con, "o1", at(9, 50), plan, "BUY NIFTY 25,600 CE")
+    TR.decide(con, "o1", "took", fill=121.5)
+    s = TR.get(con, "o1")
+    assert s["my_entry"] == 121.5 and s["opt_symbol"] == "NIFTY25D0925600CE"
+    msg = TR.close_mine(con, "o1", 150.0)
+    s = TR.get(con, "o1")
+    assert abs(s["my_net"] - ((150 - 121.5) * 65 - J.charges_for("option", 121.5 * 65, 150 * 65, at(9, 50).date()))) < 1e-6
+    assert "sold at ₹150.00" in msg and s["my_r"] > 1

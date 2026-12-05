@@ -29,12 +29,35 @@ CREATE TABLE IF NOT EXISTS suggestions (
     my_exit REAL, my_net REAL, my_r REAL, notes TEXT
 );
 """
+# added later: the option way to take an index suggestion (kept in the same table)
+EXTRA = {"opt_symbol": "TEXT", "opt_strike": "REAL", "opt_type": "TEXT", "opt_expiry": "TEXT", "opt_premium": "REAL",
+         "opt_stop": "REAL", "opt_target": "REAL", "opt_qty": "INTEGER", "opt_lot": "INTEGER", "opt_risk_rs": "REAL",
+         "opt_estimated": "INTEGER", "my_entry": "REAL"}
 EXIT_TIME = time(15, 15)
 
 
 def ensure(con):
     con.executescript(SCHEMA)
+    have = {r[1] for r in con.execute("PRAGMA table_info(suggestions)")}
+    for col, typ in EXTRA.items():
+        if col not in have:
+            con.execute(f"ALTER TABLE suggestions ADD COLUMN {col} {typ}")
     return con
+
+
+def option_plan(ref: float, stop: float, target: float, direction: int, premium: float, delta: float, lot: int,
+                risk_budget: float = 1000.0) -> dict:
+    """Index levels turned into the option's own levels, which is what you type into Kite.
+    The option moves about `delta` points for each index point (at the money, about 0.5)."""
+    d = max(0.05, min(abs(delta), 1.0))
+    prem_stop = max(0.05, premium - d * abs(ref - stop))
+    prem_target = premium + d * abs(target - ref) if abs(target) < 1e8 else None
+    per_lot = (premium - prem_stop) * lot
+    lots = int(risk_budget // per_lot) if per_lot > 0 else 0
+    return {"premium": round(premium, 2), "stop": round(prem_stop, 2),
+            "target": round(prem_target, 2) if prem_target else None, "lot": lot, "lots": lots,
+            "qty": max(lots, 1) * lot, "risk_rs": round(per_lot * max(lots, 1), 0), "delta": round(d, 2),
+            "over_budget": lots == 0, "per_lot_risk": round(per_lot, 0)}
 
 
 def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "desk") -> bool:
@@ -45,6 +68,12 @@ def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "de
         (sid, source, at.isoformat(timespec="seconds"), at.date().isoformat(), data.get("instrument"), data.get("setup"),
          data.get("name") or data.get("setup"), int(bool(data.get("validated"))), data.get("side"), data.get("entry"),
          data.get("stop"), data.get("target"), data.get("qty"), data.get("kind", "future"), data.get("option"), text))
+    o = data.get("option_plan")
+    if cur.rowcount == 1 and o:
+        con.execute("UPDATE suggestions SET opt_symbol=?, opt_strike=?, opt_type=?, opt_expiry=?, opt_premium=?, opt_stop=?, "
+                    "opt_target=?, opt_qty=?, opt_lot=?, opt_risk_rs=?, opt_estimated=? WHERE id=?",
+                    (o.get("symbol"), o.get("strike"), o.get("type"), o.get("expiry"), o.get("premium"), o.get("stop"),
+                     o.get("target"), o.get("qty"), o.get("lot"), o.get("risk_rs"), int(bool(o.get("estimated"))), sid))
     con.commit()
     return cur.rowcount == 1
 
@@ -82,7 +111,7 @@ def get(con, sid):
     return dict(r) if r else None
 
 
-def decide(con, sid: str, action: str, policy=None, paper: bool = True) -> str:
+def decide(con, sid: str, action: str, policy=None, paper: bool = True, fill: float | None = None) -> str:
     """I took it / Skipped. Taking it opens a journal trade with the suggested plan."""
     import pravin_journal as J
     s = get(con, sid)
@@ -98,13 +127,22 @@ def decide(con, sid: str, action: str, policy=None, paper: bool = True) -> str:
     if action != "took":
         return "Unknown action."
     tid = None
-    if s["source"] == "desk" and s["entry"] is not None:
+    if s["source"] == "desk" and s.get("opt_symbol") and (fill or s.get("opt_premium")):
+        from pravin_quant import RiskPolicy
+        e = fill or s["opt_premium"]                          # you bought the option: journal it in premium terms
+        tid = J.open_trade(con, mode="paper" if paper else "live", instrument=s["opt_symbol"], kind="option",
+                           side="long", entry=e, stop=s["opt_stop"] or max(0.05, e * 0.7),
+                           target=s["opt_target"] or e * 1.6, qty=s["opt_qty"] or 1, setup=s["setup"] or "discretionary",
+                           validated=bool(s["validated"]), from_alert=True, policy=policy or RiskPolicy(capital=100_000),
+                           notes=f"option way of suggestion {sid}")
+    elif s["source"] == "desk" and s["entry"] is not None:
         from pravin_quant import RiskPolicy
         tid = J.open_trade(con, mode="paper" if paper else "live", instrument=s["instrument"], kind=s["kind"] or "future",
                            side=s["side"], entry=s["entry"], stop=s["stop"], target=s["target"], qty=s["qty"] or 1,
                            setup=s["setup"] or "discretionary", validated=bool(s["validated"]), from_alert=True,
                            policy=policy or RiskPolicy(capital=100_000), notes="from a Vriddhi suggestion")
-    con.execute("UPDATE suggestions SET status='took', decided_at=?, trade_id=? WHERE id=?", (now, tid, sid))
+    con.execute("UPDATE suggestions SET status='took', decided_at=?, trade_id=?, my_entry=? WHERE id=?",
+                (now, tid, fill if fill is not None else s.get("opt_premium"), sid))
     con.commit()
     return f"Logged as taken{f' (journal trade #{tid})' if tid else ''}. Add your exit when you close it."
 
@@ -120,6 +158,13 @@ def close_mine(con, sid: str, exit_price: float, notes: str = "") -> str:
         con.execute("UPDATE suggestions SET my_exit=NULL, my_net=?, notes=? WHERE id=?", (net, notes, sid))
         con.commit()
         return f"Recorded your result: ₹{net:,.0f}."
+    if s.get("opt_symbol") and s.get("my_entry") and s["trade_id"]:   # the option: premium in, premium out
+        t = J.close_trade(con, s["trade_id"], exit_price, "manual")
+        con.execute("UPDATE suggestions SET my_exit=?, my_net=?, my_r=?, notes=? WHERE id=?",
+                    (exit_price, t["net"], t["r_multiple"], notes, sid))
+        con.commit()
+        r = t["r_multiple"]
+        return f"Recorded: sold at ₹{exit_price:,.2f}, ₹{t['net']:,.0f} after charges" + (f" ({r:+.2f}R)." if r is not None else ".")
     if s["trade_id"]:
         t = J.close_trade(con, s["trade_id"], exit_price, "manual")
         net, r = t["net"], t["r_multiple"]
@@ -181,7 +226,8 @@ def page_html(con, message: str = "") -> str:
             act = (f"<form method='post' action='/api/trades/{r['id']}/took' style='display:inline'><button class='go'>I took it</button></form> "
                    f"<form method='post' action='/api/trades/{r['id']}/skip' style='display:inline'><button>Skipped</button></form>")
         elif r["status"] == "took" and r["my_net"] is None:
-            label = "My result in ₹ (− for a loss)" if r["source"] == "condor" else "My exit price (index level)"
+            label = ("My result in ₹ (− for a loss)" if r["source"] == "condor" else
+                     "I sold the option at ₹" if r.get("opt_symbol") and r.get("my_entry") else "My exit price (index level)")
             act = (f"<form method='post' action='/api/trades/{r['id']}/close'><span class='muted'>{label}</span><br>"
                    f"<input name='exit' inputmode='decimal' required> <button class='go'>Save</button></form>")
         mine = ""
