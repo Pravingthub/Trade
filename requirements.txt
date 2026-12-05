@@ -6,5 +6,7 @@ uvicorn[standard]>=0.30
 kiteconnect>=5.0        # Zerodha's official client (read-only use here)
 pypdf>=4.0              # reading official PDF releases
 scikit-learn>=1.4       # the deep search's model (pravin_deep)
+pyarrow>=15             # reading the 1-minute option files (pravin_oiflow)
+huggingface_hub>=0.24   # downloading them (pravin_oiflow)
 # Optional, only for the AI summary in the morning brief:
 # openai>=1.40

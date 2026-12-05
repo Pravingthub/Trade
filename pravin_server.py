@@ -834,7 +834,8 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         import pravin_lab as LAB
         parts = []
         reports = (("lab", "the lab"), ("deep", "the deep search"), ("edges", "the known-edges test"),
-                   ("flow", "the positioning test"), ("confluence", "the confluence test"))
+                   ("flow", "the positioning test"), ("confluence", "the confluence test"),
+                   ("oi", "the intraday OI test"))
         for kind, label in reports:
             for iid in ("NIFTY50", "BANKNIFTY"):
                 f = LAB.RESULTS_DIR / f"{kind}_{iid}.md"
