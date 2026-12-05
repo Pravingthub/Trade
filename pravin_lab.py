@@ -108,6 +108,7 @@ def simulate_exit(ctx, st: B.Setup, sid: str, qty: int, slippage: float, mode: s
     """Like pravin_backtest.simulate, but with no fixed target:
       close  keep the stop, otherwise hold to 15:15
       trail  at +1R move the stop to entry, then trail it under (over) the last 3 finished candles
+      half   at +1R book half the position, then trail the rest as above
     Stop first when a candle could have hit both; a gap through the stop fills at the open."""
     f = feats(ctx)
     t, o, h, lo, c = f["t"], f["o"], f["h"], f["l"], f["c"]
@@ -121,6 +122,7 @@ def simulate_exit(ctx, st: B.Setup, sid: str, qty: int, slippage: float, mode: s
         return None
     stop, armed = st.stop, False
     exit_px = reason = exit_k = None
+    half_px = None
     for j in range(k, f["n"]):
         if t[j] >= B.EXIT_TIME:
             exit_px, reason, exit_k = o[j] - d * slippage, "time", j
@@ -129,17 +131,22 @@ def simulate_exit(ctx, st: B.Setup, sid: str, qty: int, slippage: float, mode: s
             gap = (o[j] < stop) if d == 1 else (o[j] > stop)
             exit_px, reason, exit_k = (o[j] if gap else stop) - d * slippage, "stop", j
             break
-        if mode == "trail":
+        if mode in ("trail", "half"):
             if not armed and ((h[j] - entry) * d >= risk if d == 1 else (entry - lo[j]) >= risk):
                 armed, stop = True, max(stop, entry) if d == 1 else min(stop, entry)
+                if mode == "half":
+                    half_px = entry + d * risk - d * slippage
             if armed and j - 2 >= k:
                 ref = lo[j - 2:j + 1].min() if d == 1 else h[j - 2:j + 1].max()
                 stop = max(stop, ref) if d == 1 else min(stop, ref)
     if exit_px is None:
         exit_px, reason, exit_k = c[-1] - d * slippage, "session_end", f["n"] - 1
+    extra = 0.0
+    if half_px is not None:                       # half booked at +1R: the average exit of the two halves
+        exit_px, reason, extra = (half_px + exit_px) / 2, reason + "+half", 20.0 * (1 + B.GST)
     gross = (exit_px - entry) * d * qty
     buy, sell = (entry, exit_px) if d == 1 else (exit_px, entry)
-    ch = B.futures_charges(buy * qty, sell * qty, ctx.day)["total"]
+    ch = B.futures_charges(buy * qty, sell * qty, ctx.day)["total"] + extra
     idx = ctx.bars.index
     return B.Trade(sid, ctx.day, d, str(idx[k]), entry, st.stop, float("nan"), str(idx[exit_k]), exit_px, reason, qty,
                    risk, gross, ch, gross - ch, (exit_px - entry) * d / risk, (gross - ch) / (risk * qty),
@@ -148,7 +155,7 @@ def simulate_exit(ctx, st: B.Setup, sid: str, qty: int, slippage: float, mode: s
 
 def run_rule(s: B.Strategy, contexts, qty: int, slippage: float = 1.0) -> list[B.Trade]:
     mode = s.params.get("exit")
-    if mode not in ("close", "trail"):
+    if mode not in ("close", "trail", "half"):
         return B.run(s, contexts, qty, slippage)
     out = []
     for ctx in contexts:
