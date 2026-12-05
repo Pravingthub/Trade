@@ -148,8 +148,11 @@ function unlock() {
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
   $("sound").hidden = true; try { localStorage.setItem("vr-sound", "1"); } catch (e) {}
 }
-document.addEventListener("click", () => { if (!audio) unlock(); }, { once: true });
-try { if (localStorage.getItem("vr-sound")) $("sound").textContent = "🔔 Tap to switch trade sounds on"; } catch (e) {}
+// Phones allow sound only after a tap on the page; any tap anywhere counts, so after the first
+// time the reminder stays hidden: the next tap anywhere (a link, a card, the chart) switches sound on.
+for (const ev of ["pointerup", "touchend", "keydown"])
+  document.addEventListener(ev, () => { if (!audio) unlock(); }, { once: true, passive: true });
+try { if (localStorage.getItem("vr-sound")) $("sound").hidden = true; } catch (e) {}
 function ding() {
   try {
     if (!audio) return;
