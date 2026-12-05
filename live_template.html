@@ -27,7 +27,7 @@ header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--panel)}
 .brand{font-weight:700;letter-spacing:.08em}
 .badge{font-size:11px;font-weight:700;letter-spacing:.06em;padding:3px 8px;border-radius:4px}
-.LIVE{background:var(--bull-t);color:var(--bull)}.REPLAY{background:var(--warn-t);color:var(--warn)}.IDLE{background:var(--panel2);color:var(--muted)}
+.LIVE{background:var(--bull-t);color:var(--bull)}.REPLAY{background:var(--warn-t);color:var(--warn)}.IDLE{background:var(--panel2);color:var(--muted)}.REVIEW{background:var(--panel2);color:var(--text,#e6e6e6)}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--dim);margin-right:6px}
 .dot.ok{background:var(--bull)}.dot.bad{background:var(--bear)}
 .meta{color:var(--muted);font-size:12.5px}
@@ -74,7 +74,7 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 </head>
 <body>
 <header>
-  <span class="brand">VRIDDHI · LIVE</span>
+  <span class="brand">VRIDDHI</span>
   <span class="badge IDLE" id="mode">CONNECTING</span>
   <span class="meta"><span class="dot" id="dot"></span><span id="conn">connecting…</span></span>
   <span class="meta num" id="clock"></span>
@@ -105,7 +105,9 @@ function render() {
   if (!S) return;
   const m = (S.mode || "idle").toUpperCase();
   $("mode").className = "badge " + m;
-  $("mode").textContent = m === "REPLAY" ? `REPLAY · DEMO DAY ×${S.speed}${S.paused ? " · PAUSED" : ""}` : m;
+  const rd = S.review_day ? new Date(S.review_day + "T12:00:00") : null;
+  $("mode").textContent = m === "REPLAY" ? `REPLAY · DEMO DAY ×${S.speed}${S.paused ? " · PAUSED" : ""}`
+    : m === "REVIEW" && rd ? `LAST SESSION · ${rd.toLocaleDateString("en-IN", {weekday: "short", day: "2-digit", month: "short"})}` : m;
   $("clock").textContent = S.clock ? new Date(S.clock).toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata" }) + " IST" : "";
   $("phase").textContent = S.phase ? `${S.phase.phase}: ${S.phase.note}` : "";
   $("ctl").innerHTML = S.mode === "replay"
@@ -113,6 +115,7 @@ function render() {
       [30, 60, 120, 300].map(x => `<button class="${S.speed == x ? "on" : ""}" onclick="rc('speed',${x})">×${x}</button>`).join("") : "";
   const b = $("banner");
   if (S.mode === "replay") { b.hidden = false; b.innerHTML = `<div class="pb warn">Replay of a <b>demo</b> trading day through the real engine: prices are simulated, and the option chain is SIMULATED. With Zerodha connected this same screen runs on the live feed.</div>`; }
+  else if (S.mode === "review") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed. This is the <b>last session</b>, rebuilt from Zerodha's real 5-minute candles: chart, levels, stance changes and the alerts it would have sent. Order flow, drivers and live alerts appear when the desk goes live at 09:10 on the next trading day (after your Zerodha login).</div>`; }
   else if (S.mode === "idle") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed or not logged in to Zerodha yet. The live desk starts at 09:10 once you have logged in.</div>`; }
   else b.hidden = true;
   tiles(); chart(); now(); drivers(); feed(); of(); dv(); hist();
@@ -253,7 +256,7 @@ function tickAge() {
 }
 function connect() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
-  ws.onmessage = ev => { S = JSON.parse(ev.data); lastMsg++; conn(true, "updating every second"); render(); tickAge(); };
+  ws.onmessage = ev => { S = JSON.parse(ev.data); lastMsg++; conn(true, S.mode === "review" ? "connected · market closed" : S.mode === "idle" ? "connected" : "updating every second"); render(); tickAge(); };
   ws.onclose = () => { conn(false, "reconnecting…"); setTimeout(connect, 2000); };
   ws.onerror = () => ws.close();
 }

@@ -67,7 +67,7 @@ def test_web_api_and_websocket(day):
     e, _ = day
     c = TestClient(PS.create_app(lambda: e, password=""))
     assert c.get("/api/state").json()["mode"] == "replay"
-    assert "VRIDDHI · LIVE" in c.get("/").text
+    assert '<span class="brand">VRIDDHI</span>' in c.get("/").text
     with c.websocket_connect("/ws") as ws:
         assert '"mode": "replay"' in ws.receive_text()
     assert c.post("/api/replay/speed?x=120").json()["speed"] == 120
@@ -275,3 +275,25 @@ def test_desk_installs_as_a_phone_app_without_caching_live_data():
     assert c.get("/").status_code in (302, 303, 307)                           # the desk itself still needs the password
     page = (PS.ROOT / "live_template.html").read_text()
     assert 'rel="manifest"' in page and "serviceWorker" in page
+
+
+def test_market_closed_shows_the_last_session(tmp_path):
+    import json
+
+    import pravin_kite as K
+    from test_deep import planted_market
+    d, i = planted_market(days=320)
+    st = K.LocalStore(tmp_path)
+    for iid in ("NIFTY50", "BANKNIFTY"):
+        st.save(iid, "day", d)
+        st.save(iid, "5minute", i)
+    e = PS.last_session_engine(st)
+    last = i.index[-1].tz_convert(PS.IST).date()
+    assert e is not None and e.mode == "review" and e.review_day == last
+    s = json.loads(json.dumps(e.state(), default=float))
+    assert s["mode"] == "review" and s["review_day"] == str(last)
+    assert e.caught_up["NIFTY50"] == 75 and e.watchers["NIFTY50"].opened       # the whole session, played through
+    assert not any(a.text.startswith("⏪") for a in e.alerts)
+    assert PS.last_session_engine(K.LocalStore(tmp_path / "empty")) is None      # nothing stored yet: no view
+    page = (PS.ROOT / "live_template.html").read_text()
+    assert "LAST SESSION" in page and "last session" in page

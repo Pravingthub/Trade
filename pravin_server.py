@@ -120,6 +120,7 @@ class Engine:
     version: int = 0
     lock: object = field(default_factory=threading.RLock)
     catching_up: bool = False
+    review_day: date | None = None                    # "review": a closed session shown from stored candles
     caught_up: dict = field(default_factory=dict)      # iid -> number of earlier candles replayed
 
     def price(self, iid: str, ts: datetime, px: float) -> list[AlertRec]:
@@ -142,7 +143,7 @@ class Engine:
             self.version += 1
             return out
 
-    def catch_up(self, bars: dict[str, pd.DataFrame]) -> int:
+    def catch_up(self, bars: dict[str, pd.DataFrame], prefix: str = "⏪ Before the desk started: ") -> int:
         """Started mid-session: play today's finished 5-minute candles through the watchers first, so
         the chart, opening case, first-hour range and stance are as if the desk ran from 9:15.
         Nothing from this replay reaches Telegram; setups from the past are marked missed, not open."""
@@ -159,7 +160,7 @@ class Engine:
                 self.tg, self.catching_up = tg, False
             new = list(self.alerts)[:len(self.alerts) - before]
             for rec in new:
-                rec.text = "⏪ Before the desk started: " + rec.text
+                rec.text = prefix + rec.text
                 if rec.kind == "setup":
                     rec.status = "missed"
             self.caught_up = {i: len(b) for i, b in bars.items()}
@@ -298,7 +299,8 @@ class Engine:
                              "chart": self._chart(iid, derivs)})
             age = (datetime.now(IST) - self.last_real_tick).total_seconds() if self.last_real_tick else None
             g = next(iter(self.watchers.values())).guard.status(now) if self.watchers else {}
-            return {"mode": self.mode, "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
+            return {"mode": self.mode, "review_day": str(self.review_day) if self.review_day else None,
+                    "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
                     "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
                     "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
                     "derivs_simulated": bool(derivs.get("simulated"))}
@@ -418,6 +420,39 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
             routes[int(row["instrument_token"])] = ("vix", "INDIA VIX")
     e.kite = kite
     return e, routes
+
+
+def last_session_engine(store=None) -> Engine | None:
+    """Market closed: the last stored session, played instantly through the real engine from Zerodha's
+    5-minute candles (no login needed). Shows how the day went: chart, levels, stance changes, alerts."""
+    import pravin_journal as J
+    import pravin_lab as LAB
+    import pravin_market as M
+    from pravin_kite import DEFAULT_INSTRUMENTS, LocalStore
+    store = store or LocalStore()
+    policy = RiskPolicy(capital=100_000)
+    guard = DailyGuard(policy)
+    watchers, bars, day = {}, {}, None
+    for iid in DEFAULT_INSTRUMENTS:
+        i5 = store.load(iid, "5minute")
+        daily = B._date_index(store.load(iid, "day"))
+        if i5.empty or len(daily) < 2:
+            return None
+        d = i5.index[-1].tz_convert(IST).date()
+        day = d if day is None else min(day, d)
+    for iid in DEFAULT_INSTRUMENTS:
+        daily = B._date_index(store.load(iid, "day"))
+        i5 = store.load(iid, "5minute")
+        rep = B.latest_results(iid) or {"results": []}
+        validated = {r["strategy"]["id"] for r in rep["results"] if r["verdict"]["status"] == "candidate_for_paper_trading"}
+        validated |= LAB.candidates(iid)
+        watchers[iid] = Watcher(iid, DEFAULT_INSTRUMENTS[iid][1], daily[daily.index < day], day, validated, guard,
+                                store.meta().get("lot_sizes", {}).get(iid))
+        bars[iid] = i5[i5.index.tz_convert(IST).date == day]
+    e = Engine(watchers, "review", con=J.connect(":memory:"), policy=policy, derivs_fn=M.load)
+    e.catch_up(bars, prefix="")
+    e.review_day = day
+    return e
 
 
 def todays_bars(kite, routes: dict, now: datetime) -> dict[str, pd.DataFrame]:
@@ -811,7 +846,16 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 await asyncio.to_thread(subprocess.run, [sys.executable, "pravin_schedule.py", "run", job,
                                                          "--provider", provider], cwd=ROOT)
         market = live and cal.is_session(now.date()) and time(9, 10) <= now.time() < time(15, 31)
-        if market and holder["engine"] is None and load_token() and live_ready(S):
+        cur = holder["engine"]
+        if live and not market and cur is None and live_ready(S):
+            try:                                       # market closed: show the last session instead of an empty desk
+                if load_token() and cal.is_session(now.date()) and now.time() >= time(15, 31):
+                    await asyncio.to_thread(subprocess.run, [sys.executable, "pravin_kite.py", "fetch", "--years", "0.02"],
+                                            cwd=ROOT)        # today's candles first, so the review is today
+                holder["engine"] = await asyncio.to_thread(last_session_engine)
+            except Exception as ex:
+                print("last-session view failed:", ex)
+        if market and (cur is None or cur.mode == "review") and load_token() and live_ready(S):
             try:
                 e, routes = await asyncio.to_thread(live_engine, tg, True)
                 earlier = await asyncio.to_thread(todays_bars, e.kite, routes, datetime.now(IST))
