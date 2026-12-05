@@ -297,3 +297,9 @@ def test_market_closed_shows_the_last_session(tmp_path):
     assert PS.last_session_engine(K.LocalStore(tmp_path / "empty")) is None      # nothing stored yet: no view
     page = (PS.ROOT / "live_template.html").read_text()
     assert "LAST SESSION" in page and "last session" in page
+
+
+def test_desk_pages_are_never_cached_by_the_phone():
+    c = TestClient(PS.create_app(lambda: None, password=""))
+    assert c.get("/").headers.get("cache-control") == "no-store"
+    assert c.get("/trades").headers.get("cache-control") == "no-store"

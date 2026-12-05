@@ -624,7 +624,8 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
 
     @app.get("/", response_class=HTMLResponse)
     def desk():
-        return (ROOT / "live_template.html").read_text()
+        # never kept by the phone: after an update the app always shows the new desk
+        return HTMLResponse((ROOT / "live_template.html").read_text(), headers={"Cache-Control": "no-store"})
 
     @app.get("/api/state")
     def state():
@@ -701,7 +702,7 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
     def trades_page(msg: str = ""):
         import pravin_journal as J
         import pravin_trades as TR
-        return TR.page_html(J.connect(), msg)
+        return HTMLResponse(TR.page_html(J.connect(), msg), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/trades/{sid}/{action}")
     async def trades_action(sid: str, action: str, request: Request):
