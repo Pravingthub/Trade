@@ -235,7 +235,8 @@ class Watcher:
                 emitted[0].data = {"instrument": self.iid, "side": "long" if setup.direction == 1 else "short",
                                    "entry": float(ref), "stop": float(setup.stop), "target": float(setup.target),
                                    "qty": int(sz.quantity) if sz is not None and sz.ok else int(self.lot_size or 1),
-                                   "setup": s.id, "validated": ok, "kind": "future"}
+                                   "setup": s.id, "validated": ok, "kind": "future", "name": s.name,
+                                   "option": option_line(self.iid, ref, setup.direction, bool(s.params.get("exit")))}
             if emitted and self.paper is not None and gs["can_recommend"] and sz is not None and sz.ok:
                 self.paper.queue(self.iid, "long" if setup.direction == 1 else "short", setup.stop, setup.target,
                                  sz.quantity, s.id, ok)

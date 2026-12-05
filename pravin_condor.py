@@ -92,7 +92,11 @@ def _charges(sell_value, buy_value, day):
     return B.options_charges(buy_value / 2, sell_value / 2, day)["total"] + B.options_charges(buy_value / 2, sell_value / 2, day)["total"]
 
 
-def open_condors(kite, now: datetime, st: dict, on_share: float = ON_SHARE_DEFAULT) -> list[str]:
+def _sid(p: dict) -> str:
+    return f"condor-{p['variant']}-{p['expiry']}"
+
+
+def open_condors(kite, now: datetime, st: dict, on_share: float = ON_SHARE_DEFAULT, con=None) -> list[str]:
     today = now.date()
     exp, chain, lot = nifty_options(kite, today)
     q = kite.quote(["NSE:NIFTY 50", "NSE:INDIA VIX"])
@@ -135,6 +139,11 @@ def open_condors(kite, now: datetime, st: dict, on_share: float = ON_SHARE_DEFAU
             continue
         st["open"].append(pos)
         msgs.append(open_text(pos))
+        if con is not None:
+            import pravin_trades as TR
+            TR.record(con, _sid(pos), now, {"instrument": "NIFTY", "setup": v["id"], "validated": False,
+                                            "name": f"NIFTY iron condor, {v['label']}", "side": "short", "kind": "option",
+                                            "qty": lot}, open_text(pos), source="condor")
     return msgs
 
 
@@ -170,7 +179,7 @@ def mark(kite, now: datetime, st: dict) -> list[str]:
     return msgs
 
 
-def settle(kite, now: datetime, st: dict) -> list[str]:
+def settle(kite, now: datetime, st: dict, con=None) -> list[str]:
     today = now.date()
     due = [p for p in st["open"] if p["expiry"] == str(today)]
     if not due:
@@ -190,6 +199,9 @@ def settle(kite, now: datetime, st: dict) -> list[str]:
                  r=net / max(p["max_loss_pts"] * lot, 1e-9))
         st["open"].remove(p)
         st["closed"].append(p)
+        if con is not None:
+            import pravin_trades as TR
+            TR.set_outcome(con, _sid(p), "settled", p["r"], now, rs=net)
         same = [x for x in st["closed"] if x["variant"] == p["variant"]]
         tot = sum(x["net_rs"] for x in same)
         wins = sum(x["net_rs"] > 0 for x in same)
@@ -199,18 +211,19 @@ def settle(kite, now: datetime, st: dict) -> list[str]:
     return msgs
 
 
-def run(kite, now: datetime, cal, notify=print, path: Path = STATE, on_share: float = ON_SHARE_DEFAULT) -> list[str]:
+def run(kite, now: datetime, cal, notify=print, path: Path = STATE, on_share: float = ON_SHARE_DEFAULT,
+        con=None) -> list[str]:
     st = load(path)
     today, msgs = now.date(), []
     if not cal.is_session(today):
         return ["not a trading day"]
     if now.time() >= SETTLE_AT:
-        msgs += settle(kite, now, st)
+        msgs += settle(kite, now, st, con)
     elif now.time() >= OPEN_AT:
         if st["open"]:
             msgs += mark(kite, now, st)
         if is_first_session_after_expiry(cal, today):         # a full expiry cycle, as the lab tested it
-            msgs += open_condors(kite, now, st, on_share)
+            msgs += open_condors(kite, now, st, on_share, con)
     save(st, path)
     for m in msgs:
         try:
@@ -253,7 +266,8 @@ def main(argv=None):
         on_share = float(txt.split("overnight share ")[1].split("%")[0]) / 100
     except Exception:
         pass
-    for m in run(K.kite_client(), datetime.now(IST), trading_calendar(), notify, on_share=on_share):
+    import pravin_journal as J
+    for m in run(K.kite_client(), datetime.now(IST), trading_calendar(), notify, on_share=on_share, con=J.connect()):
         print(m)
 
 

@@ -121,6 +121,7 @@ class Engine:
     lock: object = field(default_factory=threading.RLock)
     catching_up: bool = False
     review_day: date | None = None                    # "review": a closed session shown from stored candles
+    open_sugg: dict = field(default_factory=dict)     # live suggestions still being followed: id -> plan
     caught_up: dict = field(default_factory=dict)      # iid -> number of earlier candles replayed
 
     def price(self, iid: str, ts: datetime, px: float) -> list[AlertRec]:
@@ -133,6 +134,7 @@ class Engine:
             if p["open"] is None and ts.astimezone(IST).time() >= time(9, 15):
                 p["open"] = px
             p.update(price=px, ts=ts.isoformat())
+            self._follow(iid, ts, px)
             out = [self._alert(w, a) for a in w.on_tick(ts, px)]
             last = self._drv_checked.get(iid)
             if not self.catching_up and (last is None or (ts - last).total_seconds() >= 30):
@@ -142,6 +144,22 @@ class Engine:
                     out.append(self._alert(w, Alert(f"driver-{iid}-{k}-{ts:%H%M}", "driver", text, ts)))
             self.version += 1
             return out
+
+    def _follow(self, iid: str, ts: datetime, px: float) -> None:
+        """Did each live suggestion reach its target or stop first (or close at 15:15)?"""
+        if not self.open_sugg:
+            return
+        import pravin_trades as TR
+        for sid, sg in list(self.open_sugg.items()):
+            if sg.get("instrument") != iid:
+                continue
+            res = TR.track(sg, ts, px)
+            if res:
+                try:
+                    TR.set_outcome(self.con, sid, res[0], res[1], ts)
+                except Exception as e:
+                    print("outcome not saved:", e)
+                self.open_sugg.pop(sid, None)
 
     def catch_up(self, bars: dict[str, pd.DataFrame], prefix: str = "⏪ Before the desk started: ") -> int:
         """Started mid-session: play today's finished 5-minute candles through the watchers first, so
@@ -210,6 +228,13 @@ class Engine:
         aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
         rec = AlertRec(aid, a.kind, a.text, a.at.isoformat(), w.iid, a.data, "open" if a.kind == "setup" else None)
         self.alerts.appendleft(rec)
+        if a.kind == "setup" and a.data and self.mode == "live" and not self.catching_up and self.con is not None:
+            try:                                       # every exact suggestion is kept, with what happens next
+                import pravin_trades as TR
+                TR.record(self.con, aid, a.at, a.data, a.text)
+                self.open_sugg[aid] = {**a.data, "id": aid}
+            except Exception as e:
+                print("suggestion not recorded:", e)
         if self.tg is not None:
             try:
                 import pravin_live as L
@@ -230,6 +255,13 @@ class Engine:
                 return "Unknown alert."
             if rec.status != "open":
                 return f"Already marked as {rec.status}."
+            import pravin_trades as TR
+            if self.con is not None and TR.get(self.con, aid):           # a recorded suggestion: one place for decisions
+                msg = TR.decide(self.con, aid, action, self.policy, self.paper)
+                if action in ("took", "skip") and not msg.startswith("Unknown"):
+                    rec.status = "took" if action == "took" else "skipped"
+                    self.version += 1
+                return msg
             if action == "took" and rec.data:
                 tid = J.open_trade(self.con, mode="paper" if self.paper else "live", instrument=rec.data["instrument"],
                                    kind=rec.data.get("kind", "future"), side=rec.data["side"], entry=rec.data["entry"],
@@ -411,6 +443,8 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
             routes[int(f["instrument_token"])] = ("future", u["name"] + "FUT")
     e = Engine(watchers, "live", con=con, policy=policy, tg=tg, paper=paper, futures=futures, derivs_fn=M.load,
                recorder=T.Recorder())
+    import pravin_trades as TR
+    e.open_sugg = {sg["id"]: sg for sg in TR.pending(con, today)}      # a restart keeps following today's suggestions
     nse = kite.instruments("NSE")
     wanted = set(e.drivers.symbols())
     for row in nse:
@@ -562,7 +596,7 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         return RedirectResponse("/login" + (f"?next={quote(nxt)}" if nxt != "/" else ""))
 
     def _safe_next(nxt: str) -> str:
-        return nxt if nxt in ("/", "/kite/login", "/setup", "/summary") else "/"
+        return nxt if nxt in ("/", "/kite/login", "/setup", "/summary", "/trades", "/lab") else "/"
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form(next: str = "/"):
@@ -663,6 +697,34 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         S.start_background(_setup_notifier())
         return RedirectResponse("/setup", status_code=303)
 
+    @app.get("/trades", response_class=HTMLResponse)
+    def trades_page(msg: str = ""):
+        import pravin_journal as J
+        import pravin_trades as TR
+        return TR.page_html(J.connect(), msg)
+
+    @app.post("/api/trades/{sid}/{action}")
+    async def trades_action(sid: str, action: str, request: Request):
+        from urllib.parse import parse_qs, quote
+
+        import pravin_journal as J
+        import pravin_trades as TR
+        form = {k: v[0] for k, v in parse_qs((await request.body()).decode()).items()}
+        e = get_engine()
+        if action in ("took", "skip"):
+            if e is not None and any(r.id == sid for r in e.alerts):
+                msg = e.act(sid, action)                   # keeps the desk's buttons in step
+            else:
+                msg = TR.decide(J.connect(), sid, action)
+        elif action == "close":
+            try:
+                msg = TR.close_mine(J.connect(), sid, float(form.get("exit", "").replace(",", "")), form.get("notes", ""))
+            except ValueError:
+                msg = "Please enter a number."
+        else:
+            msg = "Unknown action."
+        return RedirectResponse(f"/trades?msg={quote(msg)}", status_code=303)
+
     @app.get("/lab", response_class=HTMLResponse)
     def lab_page():
         from html import escape
@@ -720,7 +782,8 @@ MANIFEST = {
     "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
               {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
               {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
-    "shortcuts": [{"name": "Zerodha login", "url": "/kite/login"}, {"name": "Summary", "url": "/summary"},
+    "shortcuts": [{"name": "Trades", "url": "/trades"}, {"name": "Zerodha login", "url": "/kite/login"},
+                  {"name": "Summary", "url": "/summary"},
                   {"name": "Lab", "url": "/lab"}],
 }
 # The app shell only: live numbers always come from the server, never from a cache.

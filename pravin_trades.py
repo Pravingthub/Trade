@@ -1,0 +1,202 @@
+"""Trade suggestions: every exact trade Vriddhi suggests, what you did, and how it worked out.
+
+Each suggestion is stored the moment it is made (journal.db, table `suggestions`), with:
+  the plan       instrument, side, entry, stop, target, the option way, the full alert text
+  your decision  I took it / Skipped (desk, the Trades page, or later)
+  what the market did   followed automatically: did price reach the target or the stop first,
+                 or was it closed at 15:15 (for paper condors: the settled result)
+  what YOU got   for a trade you took: your exit price, giving your real P&L after charges
+
+So the page answers both questions honestly: were the suggestions any good (whether or not
+you took them), and how did your own trades go.
+"""
+from __future__ import annotations
+
+from datetime import datetime, time
+from html import escape
+
+from pravin_quant import IST
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS suggestions (
+    id TEXT PRIMARY KEY, source TEXT NOT NULL, created_at TEXT NOT NULL, day TEXT NOT NULL,
+    instrument TEXT, setup TEXT, setup_name TEXT, validated INTEGER, side TEXT,
+    entry REAL, stop REAL, target REAL, qty INTEGER, kind TEXT, option_line TEXT, text TEXT,
+    status TEXT NOT NULL DEFAULT 'open',      -- open | took | skipped
+    decided_at TEXT, trade_id INTEGER,
+    outcome TEXT NOT NULL DEFAULT 'pending',  -- pending | target | stop | time | settled
+    outcome_r REAL, outcome_rs REAL, outcome_at TEXT,
+    my_exit REAL, my_net REAL, my_r REAL, notes TEXT
+);
+"""
+EXIT_TIME = time(15, 15)
+
+
+def ensure(con):
+    con.executescript(SCHEMA)
+    return con
+
+
+def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "desk") -> bool:
+    ensure(con)
+    cur = con.execute(
+        "INSERT OR IGNORE INTO suggestions (id, source, created_at, day, instrument, setup, setup_name, validated, side, "
+        "entry, stop, target, qty, kind, option_line, text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (sid, source, at.isoformat(timespec="seconds"), at.date().isoformat(), data.get("instrument"), data.get("setup"),
+         data.get("name") or data.get("setup"), int(bool(data.get("validated"))), data.get("side"), data.get("entry"),
+         data.get("stop"), data.get("target"), data.get("qty"), data.get("kind", "future"), data.get("option"), text))
+    con.commit()
+    return cur.rowcount == 1
+
+
+def pending(con, day) -> list[dict]:
+    ensure(con)
+    return [dict(r) for r in con.execute("SELECT * FROM suggestions WHERE source='desk' AND outcome='pending' AND day=?",
+                                         (str(day),))]
+
+
+def track(s: dict, ts: datetime, price: float) -> tuple[str, float] | None:
+    """Outcome of an index suggestion at this price, or None while still open (stop checked first)."""
+    d = 1 if s["side"] == "long" else -1
+    risk = abs(s["entry"] - s["stop"]) or 1e-9
+    if (price - s["stop"]) * d <= 0:
+        return "stop", (s["stop"] - s["entry"]) * d / risk
+    if s.get("target") is not None and s["target"] == s["target"] and abs(s["target"]) < 1e8 \
+            and (price - s["target"]) * d >= 0:
+        return "target", (s["target"] - s["entry"]) * d / risk
+    if ts.time() >= EXIT_TIME:
+        return "time", (price - s["entry"]) * d / risk
+    return None
+
+
+def set_outcome(con, sid: str, outcome: str, r: float | None, at: datetime, rs: float | None = None):
+    ensure(con)
+    con.execute("UPDATE suggestions SET outcome=?, outcome_r=?, outcome_rs=?, outcome_at=? WHERE id=?",
+                (outcome, r, rs, at.isoformat(timespec="seconds"), sid))
+    con.commit()
+
+
+def get(con, sid):
+    ensure(con)
+    r = con.execute("SELECT * FROM suggestions WHERE id=?", (sid,)).fetchone()
+    return dict(r) if r else None
+
+
+def decide(con, sid: str, action: str, policy=None, paper: bool = True) -> str:
+    """I took it / Skipped. Taking it opens a journal trade with the suggested plan."""
+    import pravin_journal as J
+    s = get(con, sid)
+    if s is None:
+        return "Unknown suggestion."
+    if s["status"] != "open":
+        return f"Already marked as {s['status']}."
+    now = datetime.now(IST).isoformat(timespec="seconds")
+    if action == "skip":
+        con.execute("UPDATE suggestions SET status='skipped', decided_at=? WHERE id=?", (now, sid))
+        con.commit()
+        return "Logged as skipped."
+    if action != "took":
+        return "Unknown action."
+    tid = None
+    if s["source"] == "desk" and s["entry"] is not None:
+        from pravin_quant import RiskPolicy
+        tid = J.open_trade(con, mode="paper" if paper else "live", instrument=s["instrument"], kind=s["kind"] or "future",
+                           side=s["side"], entry=s["entry"], stop=s["stop"], target=s["target"], qty=s["qty"] or 1,
+                           setup=s["setup"] or "discretionary", validated=bool(s["validated"]), from_alert=True,
+                           policy=policy or RiskPolicy(capital=100_000), notes="from a Vriddhi suggestion")
+    con.execute("UPDATE suggestions SET status='took', decided_at=?, trade_id=? WHERE id=?", (now, tid, sid))
+    con.commit()
+    return f"Logged as taken{f' (journal trade #{tid})' if tid else ''}. Add your exit when you close it."
+
+
+def close_mine(con, sid: str, exit_price: float, notes: str = "") -> str:
+    """Your own exit for a suggestion you took: real P&L after charges."""
+    import pravin_journal as J
+    s = get(con, sid)
+    if s is None or s["status"] != "took":
+        return "Mark it as taken first."
+    if s["source"] == "condor":
+        net = exit_price                                      # for a condor you enter your result in rupees
+        con.execute("UPDATE suggestions SET my_exit=NULL, my_net=?, notes=? WHERE id=?", (net, notes, sid))
+        con.commit()
+        return f"Recorded your result: ₹{net:,.0f}."
+    if s["trade_id"]:
+        t = J.close_trade(con, s["trade_id"], exit_price, "manual")
+        net, r = t["net"], t["r_multiple"]
+    else:
+        d = 1 if s["side"] == "long" else -1
+        net = (exit_price - s["entry"]) * d * (s["qty"] or 1)
+        r = (exit_price - s["entry"]) * d / (abs(s["entry"] - s["stop"]) or 1e-9)
+    con.execute("UPDATE suggestions SET my_exit=?, my_net=?, my_r=?, notes=? WHERE id=?", (exit_price, net, r, notes, sid))
+    con.commit()
+    return f"Recorded: exit {exit_price:,.2f}, ₹{net:,.0f} after charges ({r:+.2f}R)."
+
+
+def stats(con) -> dict:
+    ensure(con)
+    rows = [dict(r) for r in con.execute("SELECT * FROM suggestions")]
+    done = [r for r in rows if r["outcome"] != "pending" and r["outcome_r"] is not None]
+    took = [r for r in rows if r["status"] == "took"]
+    mine = [r for r in took if r["my_net"] is not None]
+    return {"suggested": len(rows), "decided": sum(r["status"] != "open" for r in rows), "took": len(took),
+            "skipped": sum(r["status"] == "skipped" for r in rows),
+            "finished": len(done), "worked": sum(r["outcome_r"] > 0 for r in done),
+            "total_r": sum(r["outcome_r"] for r in done),
+            "mine_closed": len(mine), "mine_won": sum(r["my_net"] > 0 for r in mine),
+            "mine_net": sum(r["my_net"] for r in mine)}
+
+
+OUTCOME = {"pending": "⏳ still open", "target": "✅ reached the target", "stop": "❌ hit the stop",
+           "time": "⏱ closed at 15:15", "settled": "📒 settled at expiry"}
+
+
+def page_html(con, message: str = "") -> str:
+    ensure(con)
+    rows = [dict(r) for r in con.execute("SELECT * FROM suggestions ORDER BY created_at DESC LIMIT 200")]
+    st = stats(con)
+    css = ("body{font-family:system-ui;background:#0e1116;color:#e6e6e6;margin:0;padding:12px;max-width:820px;margin:auto}"
+           "a{color:#9ab}.card{background:#161b22;border:1px solid #2a2f38;border-radius:10px;padding:12px;margin:10px 0}"
+           ".muted{color:#8b949e;font-size:13px}.k{display:inline-block;min-width:44%;margin:3px 0}"
+           "button{padding:9px 14px;font-size:15px;border-radius:8px;border:1px solid #2a2f38;background:#21262d;color:#e6e6e6}"
+           "button.go{background:#1f6f43;border-color:#2ea043}input{padding:8px;font-size:15px;width:9em;background:#0e1116;"
+           "color:#e6e6e6;border:1px solid #2a2f38;border-radius:6px}pre{white-space:pre-wrap;font-family:inherit;margin:6px 0}"
+           ".tag{font-size:11px;padding:2px 6px;border-radius:4px;background:#2a2f38;margin-left:6px}")
+    head = (f"<div class='card'><b>So far</b><br>"
+            f"<span class='k'>Suggestions: <b>{st['suggested']}</b></span><span class='k'>You took: <b>{st['took']}</b>, "
+            f"skipped: <b>{st['skipped']}</b></span><br>"
+            f"<span class='k'>Finished: <b>{st['finished']}</b>, worked: <b>{st['worked']}</b></span>"
+            f"<span class='k'>All suggestions together: <b>{st['total_r']:+.2f}R</b></span><br>"
+            f"<span class='k'>Your closed trades: <b>{st['mine_closed']}</b> ({st['mine_won']} won)</span>"
+            f"<span class='k'>Your result: <b>₹{st['mine_net']:,.0f}</b> after charges</span></div>")
+    cards = []
+    for r in rows:
+        when = datetime.fromisoformat(r["created_at"]).strftime("%a %d %b, %H:%M")
+        tag = "PAPER CONDOR" if r["source"] == "condor" else ("PAPER CANDIDATE" if r["validated"] else "UNVALIDATED")
+        plan = escape(r["text"] or "")
+        out = OUTCOME.get(r["outcome"], r["outcome"])
+        if r["outcome_r"] is not None:
+            out += f" ({r['outcome_r']:+.2f}R" + (f", ₹{r['outcome_rs']:,.0f}" if r["outcome_rs"] is not None else "") + ")"
+        act = ""
+        if r["status"] == "open":
+            act = (f"<form method='post' action='/api/trades/{r['id']}/took' style='display:inline'><button class='go'>I took it</button></form> "
+                   f"<form method='post' action='/api/trades/{r['id']}/skip' style='display:inline'><button>Skipped</button></form>")
+        elif r["status"] == "took" and r["my_net"] is None:
+            label = "My result in ₹ (− for a loss)" if r["source"] == "condor" else "My exit price (index level)"
+            act = (f"<form method='post' action='/api/trades/{r['id']}/close'><span class='muted'>{label}</span><br>"
+                   f"<input name='exit' inputmode='decimal' required> <button class='go'>Save</button></form>")
+        mine = ""
+        if r["status"] == "took":
+            mine = "You took it." + (f" Your result: <b>₹{r['my_net']:,.0f}</b>" + (f" ({r['my_r']:+.2f}R)" if r["my_r"] is not None else "")
+                                     if r["my_net"] is not None else " Waiting for your exit.")
+        elif r["status"] == "skipped":
+            mine = "You skipped it."
+        cards.append(f"<div class='card'><b>{escape(r['setup_name'] or r['setup'] or '')}</b><span class='tag'>{tag}</span>"
+                     f"<div class='muted'>{when} · {escape(r['instrument'] or '')}</div><pre>{plan}</pre>"
+                     f"<div>Market: {out}</div><div>{mine}</div>{act}</div>")
+    empty = ("<div class='card muted'>No trade suggestions yet. Vriddhi only suggests exact trades for rules that passed "
+             "the lab, and the paper condors (the first opens Wednesday 9 Dec at 15:20). They appear here, and on "
+             "Telegram, the moment they are made.</div>") if not rows else ""
+    msg = f"<div class='card'>{escape(message)}</div>" if message else ""
+    return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='theme-color' content='#0e1116'>"
+            f"<title>Vriddhi trades</title><style>{css}</style><p><a href='/'>← Live desk</a></p><h2>Trade suggestions</h2>"
+            + msg + head + empty + "".join(cards))
