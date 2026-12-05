@@ -519,7 +519,7 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
     async def gate(request: Request, call_next):
         # /kite/callback stays open: Zerodha sends the phone here, and its one-time request token is
         # useless without the API secret that only this server holds
-        open_paths = ("/login", "/health", "/kite/callback")
+        open_paths = ("/login", "/health", "/kite/callback") + PWA_PATHS
         if request.url.path.startswith(open_paths) or authed(request.cookies):
             return await call_next(request)
         from urllib.parse import quote
@@ -594,6 +594,21 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         except (WebSocketDisconnect, RuntimeError):
             return
 
+    @app.get("/manifest.webmanifest")
+    def manifest():
+        return JSONResponse(MANIFEST, media_type="application/manifest+json")
+
+    @app.get("/sw.js")
+    def service_worker():
+        from fastapi.responses import Response
+        return Response(SERVICE_WORKER, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+    for _name in ("icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"):
+        def _icon(name=_name):
+            from fastapi.responses import FileResponse
+            return FileResponse(ROOT / name, media_type="image/png", headers={"Cache-Control": "max-age=604800"})
+        app.add_api_route(f"/{_name}", _icon, methods=["GET"])
+
     @app.get("/setup", response_class=HTMLResponse)
     def setup_page():
         import pravin_setup as S
@@ -659,6 +674,33 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
                 "<h3>✅ Logged in to Zerodha for today.</h3>" + extra)
 
     return app
+
+
+PWA_PATHS = ("/manifest.webmanifest", "/sw.js", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png",
+             "/apple-touch-icon.png")
+MANIFEST = {
+    "name": "Vriddhi", "short_name": "Vriddhi", "description": "Your private NIFTY / BANKNIFTY trading desk",
+    "start_url": "/", "scope": "/", "display": "standalone", "orientation": "any",
+    "background_color": "#0e1116", "theme_color": "#0e1116",
+    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+              {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
+    "shortcuts": [{"name": "Zerodha login", "url": "/kite/login"}, {"name": "Summary", "url": "/summary"},
+                  {"name": "Lab", "url": "/lab"}],
+}
+# The app shell only: live numbers always come from the server, never from a cache.
+SERVICE_WORKER = """
+const OFFLINE = `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<body style="font-family:system-ui;background:#0e1116;color:#e6e6e6;padding:24px">
+<h3>Can't reach your Vriddhi server</h3><p>Is Tailscale switched on? Then pull down to retry.</p>
+<p>Nothing shown here is live: Vriddhi never shows old prices as if they were current.</p>`;
+self.addEventListener("install", e => self.skipWaiting());
+self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
+self.addEventListener("fetch", e => {
+  if (e.request.mode !== "navigate") return;          // API, websocket, images: straight to the network
+  e.respondWith(fetch(e.request).catch(() => new Response(OFFLINE, {headers: {"content-type": "text/html"}})));
+});
+"""
 
 
 def _setup_notifier():

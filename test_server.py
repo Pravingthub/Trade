@@ -258,3 +258,20 @@ def test_lab_page(monkeypatch, tmp_path):
     (tmp_path / "lab_NIFTY50.md").write_text("# Strategy lab: NIFTY50\n| a <b> |")
     page = c.get("/lab").text
     assert "Strategy lab: NIFTY50" in page and "&lt;b&gt;" in page
+
+
+def test_desk_installs_as_a_phone_app_without_caching_live_data():
+    c = TestClient(PS.create_app(lambda: None, password="pw1"), follow_redirects=False)
+    m = c.get("/manifest.webmanifest")                     # reachable before the desk password (browsers need it)
+    assert m.status_code == 200 and m.json()["display"] == "standalone" and m.json()["start_url"] == "/"
+    sizes = {i["sizes"] for i in m.json()["icons"]}
+    assert {"192x192", "512x512"} <= sizes
+    for i in m.json()["icons"]:
+        r = c.get(i["src"])
+        assert r.status_code == 200 and r.content[:8] == b"\x89PNG\r\n\x1a\n"
+    sw = c.get("/sw.js")
+    assert sw.status_code == 200 and "javascript" in sw.headers["content-type"]
+    assert 'mode !== "navigate"' in sw.text and "caches" not in sw.text        # never serves stale prices
+    assert c.get("/").status_code in (302, 303, 307)                           # the desk itself still needs the password
+    page = (PS.ROOT / "live_template.html").read_text()
+    assert 'rel="manifest"' in page and "serviceWorker" in page

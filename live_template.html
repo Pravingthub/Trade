@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Vriddhi · Live desk</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0e1116">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Vriddhi">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
 <style>
 :root{--bg:#0d1015;--panel:#141922;--panel2:#1a2029;--line:#252d39;--ink:#e7eaee;--muted:#9aa4b2;--dim:#6b7584;
   --bull:#35c47c;--bull-t:#123826;--bear:#f0625a;--bear-t:#3b1615;--warn:#e8a33a;--warn-t:#3a2a10;--cpr:#5b8def;--cpr-t:#16233f;
@@ -251,6 +259,9 @@ function connect() {
 }
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 connect();
+</script>
+<script>
+if ("serviceWorker" in navigator) { navigator.serviceWorker.register("/sw.js").catch(() => {}); }
 </script>
 </body>
 </html>
