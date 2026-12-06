@@ -153,8 +153,8 @@ def close_mine(con, sid: str, exit_price: float, notes: str = "") -> str:
     s = get(con, sid)
     if s is None or s["status"] != "took":
         return "Mark it as taken first."
-    if s["source"] == "condor":
-        net = exit_price                                      # for a condor you enter your result in rupees
+    if s["source"] in ("condor", "straddle"):
+        net = exit_price                                      # for a condor or straddle you enter your result in rupees
         con.execute("UPDATE suggestions SET my_exit=NULL, my_net=?, notes=? WHERE id=?", (net, notes, sid))
         con.commit()
         return f"Recorded your result: ₹{net:,.0f}."
@@ -216,7 +216,7 @@ def page_html(con, message: str = "") -> str:
     cards = []
     for r in rows:
         when = datetime.fromisoformat(r["created_at"]).strftime("%a %d %b, %H:%M")
-        tag = "PAPER CONDOR" if r["source"] == "condor" else ("PAPER CANDIDATE" if r["validated"] else "UNVALIDATED")
+        tag = {"condor": "PAPER CONDOR", "straddle": "PROMISING · PAPER STRADDLE"}.get(r["source"]) or ("PAPER CANDIDATE" if r["validated"] else "UNVALIDATED")
         plan = escape(r["text"] or "")
         out = OUTCOME.get(r["outcome"], r["outcome"])
         if r["outcome_r"] is not None:
@@ -226,7 +226,7 @@ def page_html(con, message: str = "") -> str:
             act = (f"<form method='post' action='/api/trades/{r['id']}/took' style='display:inline'><button class='go'>I took it</button></form> "
                    f"<form method='post' action='/api/trades/{r['id']}/skip' style='display:inline'><button>Skipped</button></form>")
         elif r["status"] == "took" and r["my_net"] is None:
-            label = ("My result in ₹ (− for a loss)" if r["source"] == "condor" else
+            label = ("My result in ₹ (− for a loss)" if r["source"] in ("condor", "straddle") else
                      "I sold the option at ₹" if r.get("opt_symbol") and r.get("my_entry") else "My exit price (index level)")
             act = (f"<form method='post' action='/api/trades/{r['id']}/close'><span class='muted'>{label}</span><br>"
                    f"<input name='exit' inputmode='decimal' required> <button class='go'>Save</button></form>")

@@ -68,6 +68,7 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .overlay .card.flash-g{animation:pop .25s ease-out,flashG .9s ease-in-out .25s infinite}
 .overlay .card.flash-r{animation:pop .25s ease-out,flashR .9s ease-in-out .25s infinite}
 @media (prefers-reduced-motion:reduce){.flash-g,.flash-r{animation-duration:1.6s}}
+.act.notice.straddle{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
 .act.notice.news{border-color:var(--warn);background:linear-gradient(180deg,var(--warn-t),var(--panel) 70%)}
 .act.notice.profit{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
 .ctx{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
@@ -338,13 +339,13 @@ function action() {
     }
   } else if (a.type === "notice") {                  // "don't take it" / "exit now": just as loud as a trade
     el.className = "card c12 act notice " + a.style;
-    const body = `<div class="pb"><div class="big">${esc(a.headline)}</div><div style="font-size:17px;margin-top:6px">${esc(a.lines[0])}</div>
+    const body = `<div class="pb"><div class="big">${esc(a.headline)}</div><div style="font-size:17px;margin-top:6px;line-height:1.5">${String(a.lines[0] || "").split(" · ").map(esc).join("<br>")}</div>
       <div class="btns"><button onclick="closePop()">OK</button></div></div>`;
     el.innerHTML = body;
     if (poppedFor !== a.id) {
       poppedFor = a.id; try { localStorage.setItem("vr-pop", a.id); } catch (e) {}
       $("pop").innerHTML = `<section class="card act notice ${a.style}">${body}</section>`; $("pop").hidden = false;
-      alarm(a.style === "profit" ? "g" : "r"); flashTitle();
+      alarm(a.style === "profit" || a.style === "straddle" ? "g" : "r"); flashTitle();
     }
   } else {
     el.innerHTML = `<div class="pb"><div class="big" style="font-size:20px">${a.type === "none" ? "⏸ " : ""}${esc(a.headline)}</div>

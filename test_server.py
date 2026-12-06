@@ -492,3 +492,14 @@ def test_context_panel_shows_events_news_and_global(tmp_path):
     assert any("expiry" in e["line"] for e in c["events"])
     assert [n["title"] for n in c["news"]] == ["Missile strike near border"]                 # routine headlines left out
     assert c["global"]["tone"] == "risk-off" and c["calendar"]["checked"]
+
+
+def test_the_straddle_card_reaches_desk_and_telegram(day):
+    e, _ = day
+    sent = []
+    e.tg = type("T", (), {"notify": lambda self, text, **k: sent.append(text) or "sent"})()
+    e.mode, e.catching_up = "live", False
+    e.external_notice("straddle", "🟠 PROMISING · PAPER: EXPIRY STRADDLE", "SELL NIFTY 25,700 CE at ₹47.90 · SELL ...")
+    assert sent and sent[-1].startswith("🟠 PROMISING · PAPER: EXPIRY STRADDLE")
+    a = e._action(datetime.now(IST), [])
+    assert a["type"] == "notice" and a["style"] == "straddle"

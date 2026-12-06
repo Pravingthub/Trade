@@ -299,6 +299,12 @@ class Engine:
             self._notice(None, now, "news", f"📰 BIG NEWS: {top['title'][:150]}", why, nid=f"news-{top['id']}")
             return len(fresh)
 
+    def external_notice(self, style: str, headline: str, why: str) -> None:
+        """A card + siren + Telegram from another part of Vriddhi (the paper expiry straddle)."""
+        with self.lock:
+            now = datetime.now(IST)
+            self._notice(None, now, style, headline, why, nid=f"x-{style}-{now:%H%M%S%f}")
+
     CLOSING_AT = time(15, 10)
 
     def _closing(self, ts: datetime) -> None:
@@ -1221,6 +1227,21 @@ def context_panel(now: datetime, news_db: Path | None = None, events_path: Path 
                                  for i in gl.get("items", [])]} if gl else None}
 
 
+def _straddle_step(kite, cal, events) -> tuple[list[tuple], bool]:
+    """One check of the paper expiry straddle (runs in a worker thread with its own journal connection)."""
+    import pravin_journal as J
+    import pravin_straddle as SD
+    st = SD.load()
+    now = datetime.now(IST)
+    con = J.connect()
+    try:
+        msgs = SD.step(kite, now, cal, events, st, con)
+    finally:
+        con.close()
+    SD.save(st)
+    return msgs, SD.active(cal, now, st)
+
+
 def _poll_news() -> list[dict]:
     """Fetch every news feed once and return the last hour's high-impact headlines (runs in a worker thread)."""
     import pravin_news as N
@@ -1291,6 +1312,14 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 if tg:
                     tg.notify(f"🛠 Live desk could not start: {str(ex)[:150]}", loud=False, key=f"livefail-{now:%Y%m%d%H}")
         cur = holder["engine"]
+        sd_active = False
+        if market and cur is not None and cur.mode == "live" and getattr(cur, "kite", None) is not None:
+            try:                                       # the paper expiry straddle: open at 09:20, stops, 15:15
+                sd_msgs, sd_active = await asyncio.to_thread(_straddle_step, cur.kite, cal, getattr(cur, "events", None) or [])
+                for m in sd_msgs:
+                    cur.external_notice(*m)
+            except Exception as ex:
+                print("straddle step failed:", ex)
         if market and cur is not None and cur.mode == "live" and (last_news is None or (now - last_news).total_seconds() >= 120):
             last_news = now                            # sudden news: every 2 minutes during the session
             try:
@@ -1300,7 +1329,7 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
         if live and not market and holder["engine"] is not None and holder["engine"].mode == "live" \
                 and now.time() >= time(15, 31):
             holder["engine"] = None
-        await asyncio.sleep(20)
+        await asyncio.sleep(5 if sd_active else 20)    # every 5 seconds while the paper straddle is open
 
 
 if __name__ == "__main__":
