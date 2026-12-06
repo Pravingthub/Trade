@@ -176,7 +176,7 @@ function tradeCard(a, inPop) {
   const o = a.option, x = a.index, left = Math.max(0, 20 - Math.floor(a.age_s / 60));
   const parts = a.headline.split(" · ");
   return `<div class="pb">
-    <div class="lbl">${a.demo ? "🟡 DEMO TRADE · simulated day, do not trade" : "🟢 TRADE NOW"} <span class="muted" style="font-weight:500;letter-spacing:0">· ${esc(a.setup)} · ${tm(a.at)} · valid ~${left} more min</span></div>
+    <div class="lbl">${a.demo ? "🟡 DEMO TRADE · simulated day, do not trade" : a.unproven ? "🟡 UNPROVEN · PAPER TRADE · not tested, your call" : "🟢 TRADE NOW"} <span class="muted" style="font-weight:500;letter-spacing:0">· ${esc(a.setup)} · ${tm(a.at)} · valid ~${left} more min</span></div>
     <div class="big">${esc(parts[0])}</div>
     <div class="grid">
       <div class="cell"><div class="k">Buy up to</div><div class="v num">₹${f(o.premium)}</div></div>
@@ -213,7 +213,7 @@ function action() {
 }
 let flashT = null;
 function flashTitle() { clearInterval(flashT); let k = 0; const t0 = document.title;
-  flashT = setInterval(() => { document.title = k++ % 2 ? t0 : "🟢 TRADE NOW"; if (k > 30) { clearInterval(flashT); document.title = t0; } }, 800); }
+  flashT = setInterval(() => { document.title = k++ % 2 ? t0 : "🔔 TRADE"; if (k > 30) { clearInterval(flashT); document.title = t0; } }, 800); }
 function closePop() { $("pop").hidden = true; }
 function copySym(s) { try { navigator.clipboard.writeText(s); toast("Copied " + s); } catch (e) { toast(s); } }
 async function decide(id, action, fill) {

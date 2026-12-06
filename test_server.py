@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -343,3 +343,18 @@ def test_desk_buttons_get_a_message_not_a_page(monkeypatch, tmp_path):
     assert r.json()["message"].startswith("Logged as taken") and TR.get(J.connect(), "z9")["my_entry"] == 101.5
     page = (PS.ROOT / "live_template.html").read_text()
     assert "[hidden]{display:none!important}" in page and "connect/basket" in page and "navigator.vibrate" in page
+
+
+def test_live_untested_setups_come_with_full_details_labelled_unproven(day):
+    e, _ = day
+    w = e.watchers["NIFTY50"]
+    e.mode = "live"
+    base = {"instrument": "NIFTY50", "side": "long", "entry": 25700.0, "stop": 25640.0, "target": 25820.0, "qty": 65,
+            "setup": "CPR-NARROW-OPEN"}
+    at = datetime(2026, 11, 30, 10, 0, tzinfo=IST)
+    rec = e._alert(w, Alert("u-setup", "setup", "NIFTY: test", at, {**base, "validated": False}))
+    assert rec.text.startswith("🟡 UNPROVEN · PAPER TRADE: BUY NIFTY") and "stop ₹" in rec.text
+    act = e._action(at + timedelta(minutes=1), [])
+    assert act["type"] == "trade" and act["unproven"] and act["option"]["premium"] > 0
+    rec2 = e._alert(w, Alert("v-setup", "setup", "NIFTY: test", at + timedelta(minutes=5), {**base, "validated": True}))
+    assert rec2.text.startswith("🟢 TRADE NOW: BUY NIFTY")

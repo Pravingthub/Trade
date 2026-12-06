@@ -160,6 +160,7 @@ class Engine:
             if 0 <= age <= self.ACT_FOR_MIN * 60:
                 o = r.data["option_plan"]
                 return {"type": "trade", "id": r.id, "demo": self.mode != "live", "headline": r.data["headline"],
+                        "unproven": not r.data.get("validated"),
                         "setup": r.data.get("name") or r.data.get("setup"), "at": r.at, "age_s": age,
                         "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
                                   "target": r.data["target"], "instrument": r.data["instrument"]},
@@ -172,7 +173,8 @@ class Engine:
             st = {"LONG_BIAS": "leaning long", "SHORT_BIAS": "leaning short", "NEUTRAL": "no bias",
                   "STAND_ASIDE": "stand aside", "DONE_FOR_DAY": "done for the day"}.get(i["stance"], i["stance"])
             lines.append(f"{i['name']}: {st}" + (f" · price {i['vs_cpr']} the CPR" if i.get("vs_cpr") else ""))
-        lines.append("A TRADE NOW appears here (with sound) only when a rule that passed the lab triggers.")
+        lines.append("A trade appears here (with sound) when a setup triggers: 🟢 TRADE NOW if it passed the tests, "
+                     "🟡 UNPROVEN if not (none has passed yet, so treat it as paper).")
         return {"type": "none", "headline": "NO TRADE · wait", "lines": lines}
 
     def _follow(self, iid: str, ts: datetime, px: float) -> None:
@@ -306,12 +308,14 @@ class Engine:
             if dl:
                 a.text += "\n• " + dl
             data = a.data or {}
-            if data and (data.get("validated") or self.mode == "replay") and not self.catching_up:
+            if data and not self.catching_up:
                 try:
                     d = 1 if data["side"] == "long" else -1
                     plan = self._option_for(w, data["entry"], d, data["stop"], data["target"], a.at)
                     data["option_plan"], data["headline"] = plan, plan["headline"]
-                    a.text = ("🟢 TRADE NOW: " if self.mode == "live" else "🟢 DEMO TRADE: ") + plan["headline"] + "\n" + a.text
+                    tag = ("🟢 DEMO TRADE: " if self.mode != "live" else "🟢 TRADE NOW: " if data.get("validated")
+                           else "🟡 UNPROVEN · PAPER TRADE: ")
+                    a.text = tag + plan["headline"] + "\n" + a.text
                 except Exception as e:
                     print("option plan failed:", e)
         aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
@@ -522,7 +526,8 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
         import pravin_lab as LAB
         validated |= LAB.candidates(iid)
         watchers[iid] = Watcher(iid, DEFAULT_INSTRUMENTS[iid][1], daily[daily.index < today], today,
-                                validated, guard, store.meta().get("lot_sizes", {}).get(iid))
+                                validated, guard, store.meta().get("lot_sizes", {}).get(iid),
+                                show_unvalidated=True)       # untested setups come labelled UNPROVEN
         routes[tok] = ("index", iid)
     nfo = kite.instruments("NFO")
     futures = {}
