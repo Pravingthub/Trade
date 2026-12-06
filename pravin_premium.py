@@ -186,8 +186,10 @@ def _trade(rid, day: Day, direction, entry_m, entry, exit_m, exit_, reason, qty,
                    gross, charges, net, gross / rr, net / rr, "", "")
 
 
-def sell_pair(day: Day, rid: str, sym: str, entry_hhmm: str, width: int, stop: str, qty: int, mult: float = 1.0):
-    """Sell a call and a put; legs stopped one by one (LEG25/LEG50) or together (COMB30); out by 15:15."""
+def sell_pair(day: Day, rid: str, sym: str, entry_hhmm: str, width: int, stop: str, qty: int, mult: float = 1.0,
+              wings: int = 0):
+    """Sell a call and a put; legs stopped one by one (LEG25/LEG50) or together (COMB30); out by 15:15.
+    wings > 0: also buy the call and put that many strikes away (an iron fly), held to 15:15, which caps the worst loss."""
     e = m_of(entry_hhmm)
     step = STEP[sym]
     atm = round(day.s_c[e - 1] / step) * step
@@ -195,6 +197,11 @@ def sell_pair(day: Day, rid: str, sym: str, entry_hhmm: str, width: int, stop: s
     got = [day.leg(k, t, e) for k, t in legs]
     if any(x is None for x in got):
         return None
+    wing = []
+    if wings:
+        wing = [day.leg(atm + wings * step, "CE", e), day.leg(atm - wings * step, "PE", e)]
+        if any(x is None for x in wing):
+            return None
     sold = [x["o"][e] - slip(x["o"][e], mult) for x in got]
     if min(sold) <= 1:
         return None
@@ -222,8 +229,14 @@ def sell_pair(day: Day, rid: str, sym: str, entry_hhmm: str, width: int, stop: s
             exits[i] = x["c"][EXIT_M] + slip(x["c"][EXIT_M], mult)
     entry, exit_ = sum(sold), sum(exits)
     charges = sum(B.options_charges(b * qty, s * qty, day.day)["total"] for s, b in zip(sold, exits))
+    risk = R_SHARE * entry                                   # 1R stays 30% of the premium sold, hedged or not
+    for x in wing:
+        paid = x["o"][e] + slip(x["o"][e], mult)
+        got_back = max(x["c"][EXIT_M] - slip(x["c"][EXIT_M], mult), 0.0)
+        entry, exit_ = entry - paid, exit_ - got_back
+        charges += B.options_charges(paid * qty, got_back * qty, day.day)["total"]
     reason = "stop" if "stop" in reasons else "time"
-    return _trade(rid, day, -1, e, entry, EXIT_M, exit_, reason, qty, R_SHARE * entry, charges)
+    return _trade(rid, day, -1, e, entry, EXIT_M, exit_, reason, qty, risk, charges)
 
 
 def buy_breakout(day: Day, rid: str, sym: str, or_min: int, exit_mode: str, qty: int, mult: float = 1.0):
@@ -343,6 +356,81 @@ def run_premium(iid, qty, vix: dict | None, data_dir=DATA_DIR, log=print) -> dic
             "errors": [r["id"] for r in res if r["status"] == "error"], "results": res}
 
 
+# ====================================================================== final check of the expiry-day straddle
+FINAL = [  # chosen on 6 Dec 2026 from the confirmation results, BEFORE the holdout was looked at
+    ("EXPIRY-STRADDLE-LEG25", "Expiry day: sell the 09:20 at-the-money straddle, each leg stopped at +25%", "LEG25", 0),
+    ("EXPIRY-STRADDLE-LEG50", "Expiry day: sell the 09:20 at-the-money straddle, each leg stopped at +50%", "LEG50", 0),
+    ("EXPIRY-FLY-LEG25", "The same with protection: also buy the call and put 4 strikes away (iron fly), legs at +25%", "LEG25", 4),
+    ("EXPIRY-FLY-LEG50", "The same with protection: also buy the call and put 4 strikes away (iron fly), legs at +50%", "LEG50", 4),
+]
+ERAS = [("before SEBI's expiry rules (to 19 Nov 2024)", date(2000, 1, 1), date(2024, 11, 19)),
+        ("new rules, Thursday expiry (20 Nov 2024 - Aug 2025)", date(2024, 11, 20), date(2025, 8, 31)),
+        ("Tuesday expiry (Sep 2025 on)", date(2025, 9, 1), date(2100, 1, 1))]
+
+
+def _sum(trades: list) -> dict:
+    if not trades:
+        return {"trades": 0}
+    r = np.array([t.r_net for t in trades])
+    net = np.array([t.net for t in trades])
+    return {"trades": len(trades), "win_pct": round(float((net > 0).mean() * 100), 1), "avg_r": round(float(r.mean()), 3),
+            "net_rs": round(float(net.sum())), "avg_rs": round(float(net.mean())), "worst_rs": round(float(net.min())),
+            "pf": round(float(net[net > 0].sum() / -net[net < 0].sum()), 2) if (net < 0).any() else None}
+
+
+def final_check(iid: str, qty: int, data_dir=DATA_DIR) -> dict:
+    sym = SYMS[iid]
+    days = [d for d in load_days(sym, data_dir) if d.day == d.expiry]
+    alld = load_days(sym, data_dir)
+    n = len(alld)
+    a, b = int(n * 0.60), int(n * 0.85)
+    cut1, cut2 = alld[a].day, alld[b].day                    # the same three periods as the main test
+    out = {"generated_at": datetime.now(IST).isoformat(timespec="seconds"), "lot": qty, "expiry_days": len(days),
+           "periods": {"discovery": [str(alld[0].day), str(cut1)], "confirmation": [str(cut1), str(cut2)],
+                       "holdout": [str(cut2), str(alld[-1].day)]}, "variants": []}
+    for vid, name, stop, wings in FINAL:
+        tr = [t for t in (sell_pair(d, vid, sym, "09:20", 0, stop, qty, 1.0, wings) for d in days) if t is not None]
+        tr2 = [t for t in (sell_pair(d, vid, sym, "09:20", 0, stop, qty, 2.0, wings) for d in days) if t is not None]
+        part = {"discovery": [t for t in tr if t.day < cut1], "confirmation": [t for t in tr if cut1 <= t.day < cut2],
+                "holdout": [t for t in tr if t.day >= cut2]}
+        hold2 = [t for t in tr2 if t.day >= cut2]
+        years = {}
+        for t in tr:
+            years.setdefault(t.day.year, []).append(t)
+        v = {"id": vid, "name": name, "all": _sum(tr), **{k: _sum(x) for k, x in part.items()},
+             "holdout_2x_slippage": _sum(hold2),
+             "years": {str(y): _sum(x) for y, x in sorted(years.items())},
+             "eras": {label: _sum([t for t in tr if lo <= t.day <= hi]) for label, lo, hi in ERAS}}
+        h = v["holdout"]
+        v["holdout_ok"] = bool(h["trades"] and h["avg_r"] > 0 and v["holdout_2x_slippage"].get("avg_r", -1) > 0)
+        last_era = v["eras"][ERAS[-1][0]]
+        v["recent_ok"] = bool(last_era["trades"] and last_era["avg_r"] > 0)
+        out["variants"].append(v)
+    return out
+
+
+def final_text(reps: dict) -> str:
+    L = ["🔎 Expiry-day straddle: final check (holdout looked at once)"]
+    for iid, rep in reps.items():
+        if "error" in rep:
+            L.append(f"{iid}: not run ({rep['error'][:120]})")
+            continue
+        L.append(f"{iid}: {rep['expiry_days']} expiry days · lot {rep['lot']} · holdout {rep['periods']['holdout'][0]} "
+                 f"to {rep['periods']['holdout'][1]}")
+        for v in rep["variants"]:
+            h, h2, al = v["holdout"], v["holdout_2x_slippage"], v["all"]
+            L.append(f"  {v['id']}: all {al.get('trades', 0)} trades {al.get('avg_r', 0):+.2f}R ₹{al.get('avg_rs', 0):,}/trade "
+                     f"worst ₹{al.get('worst_rs', 0):,} · holdout {h.get('trades', 0)} trades {h.get('avg_r', 0):+.2f}R "
+                     f"(2x slip {h2.get('avg_r', 0):+.2f}R) {'✅' if v['holdout_ok'] else '❌'}")
+            eras = " · ".join(f"{k.split(' (')[0]}: {x.get('trades', 0)}t {x.get('avg_r', 0):+.2f}R"
+                              for k, x in v["eras"].items())
+            L.append(f"     {eras}")
+    good = [v["id"] for r in reps.values() if "error" not in r for v in r["variants"] if v["holdout_ok"] and v["recent_ok"]]
+    L.append(("Holds up on the holdout and since the rule changes: " + ", ".join(good) + ". Send this to Claude.")
+             if good else "Did not hold up on the holdout and/or since the rule changes.")
+    return "\n".join(L)
+
+
 def summary_text(reps) -> str:
     out = ["🧾 Real-premium option test finished"]
     for iid, rep in reps.items():
@@ -368,13 +456,26 @@ def summary_text(reps) -> str:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["fetch", "test"])
+    ap.add_argument("step", choices=["fetch", "test", "final"])
     ap.add_argument("--no-telegram", action="store_true")
     a = ap.parse_args(argv)
     if a.step == "fetch":
         st = fetch()
         text = (f"📦 Option prices ready: {st['done']} expiries saved, {st['skipped']} already there, {st['failed']} failed. "
                 "Next: pravin_premium.py test")
+    elif a.step == "final":
+        from pravin_kite import LocalStore
+        lots = LocalStore().meta().get("lot_sizes", {})
+        reps = {}
+        for iid in SYMS:
+            try:
+                rep = final_check(iid, int(lots.get(iid) or 1))
+                OUT.mkdir(parents=True, exist_ok=True)
+                (OUT / f"final_{iid}.json").write_text(json.dumps(rep, indent=1, default=str))
+                reps[iid] = rep
+            except (ValueError, IndexError) as e:
+                reps[iid] = {"error": str(e) or "no option data"}
+        text = final_text(reps)
     else:
         import pravin_edges as E
         from pravin_kite import LocalStore

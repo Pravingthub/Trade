@@ -90,3 +90,35 @@ def test_a_planted_selling_edge_is_found(monkeypatch):
     assert any(c.startswith("SELL-STRADDLE-0920") for c in rep["candidates"])
     assert not any(c.startswith("BUY") for c in rep["candidates"])
     assert "Real-premium option test finished" in PR.summary_text({"NIFTY50": rep})
+
+
+def _fly_day(d, ce_path=None, expiry=None):
+    decay = np.linspace(100, 40, 375)
+    legs = {(20000, "CE"): decay if ce_path is None else ce_path, (20000, "PE"): decay,
+            (20200, "CE"): np.linspace(20, 2, 375), (19800, "PE"): np.linspace(20, 2, 375)}
+    return PR.Day(d, expiry or d, _spot_df(np.full(375, 20000.0)), _opts(d, legs))
+
+
+def test_the_iron_fly_costs_a_little_on_quiet_days_and_saves_on_a_spike():
+    d = date(2025, 10, 7)
+    naked = PR.sell_pair(_fly_day(d), "N", "NIFTY", "09:20", 0, "LEG50", 65)
+    fly = PR.sell_pair(_fly_day(d), "F", "NIFTY", "09:20", 0, "LEG50", 65, wings=4)
+    assert 0 < fly.net < naked.net and fly.risk_points == naked.risk_points
+    assert PR.sell_pair(_flat_day(d), "F", "NIFTY", "09:20", 0, "LEG50", 65, wings=4) is None   # no wing prices: skipped
+
+
+def test_final_check_reports_years_eras_and_the_holdout(monkeypatch):
+    days, d = [], date(2023, 1, 3)
+    while d < date(2026, 7, 1):
+        if d.weekday() == 1:                                              # one expiry a week
+            days.append(_fly_day(d))
+            days.append(_fly_day(d + timedelta(days=1), expiry=d + timedelta(days=8)))   # a non-expiry day
+        d += timedelta(days=1)
+    monkeypatch.setattr(PR, "load_days", lambda sym, data_dir=None: days)
+    rep = PR.final_check("NIFTY50", 65)
+    assert rep["expiry_days"] == len(days) // 2 and len(rep["variants"]) == 4
+    v = rep["variants"][0]
+    assert v["holdout"]["trades"] > 10 and v["holdout_ok"] and v["recent_ok"]
+    assert set(v["years"]) >= {"2023", "2024", "2025", "2026"} and len(v["eras"]) == 3
+    txt = PR.final_text({"NIFTY50": rep})
+    assert txt.startswith("🔎 Expiry-day straddle") and "Holds up" in txt
