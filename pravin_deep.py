@@ -293,7 +293,7 @@ def _stage(rule_rows, items, run_part, n_parts, alpha_note, log):
         row = {"id": rid, "name": name, "params": params, "in_sample": _brief(m1)}
         if m1["trades"] < 30:
             rule_rows.append({**row, "stage": 1, "status": "rejected", "reason": f"only {m1['trades']} trades in discovery"})
-        elif m1["expectancy_r"] <= 0 or (m1.get("profit_factor") or 0) <= 1.0:
+        elif m1["expectancy_r"] <= 0 or (m1.get("profit_factor") or (float("inf") if m1["net"] > 0 else 0)) <= 1.0:
             rule_rows.append({**row, "stage": 1, "status": "rejected", "reason": "lost money in discovery after costs"})
         else:
             stage1.append((rid, name, params, runner, t1, m1))

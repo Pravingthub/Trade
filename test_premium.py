@@ -1,0 +1,92 @@
+from datetime import date, datetime, time, timedelta
+
+import numpy as np
+import pandas as pd
+
+import pravin_premium as PR
+from pravin_quant import IST
+
+
+def _spot_df(path_vals):
+    return pd.DataFrame({"m": np.arange(len(path_vals)), "high": path_vals + 2, "low": path_vals - 2, "close": path_vals})
+
+
+def _opts(day, legs):
+    """legs: {(strike, type): close array of 375}"""
+    rows = []
+    for (k, t), c in legs.items():
+        for m, v in enumerate(c):
+            rows.append({"day": day.isoformat(), "m": m, "strike": float(k), "type": t, "o": v, "h": v * 1.01, "l": v * 0.99, "c": v})
+    return pd.DataFrame(rows)
+
+
+def _flat_day(d, ce_path=None, pe_path=None, spot=None, expiry=None):
+    spot = np.full(375, 20000.0) if spot is None else spot
+    decay = np.linspace(100, 40, 375)
+    legs = {(20000, "CE"): decay if ce_path is None else ce_path, (20000, "PE"): decay if pe_path is None else pe_path,
+            (20100, "CE"): decay * 0.5, (19900, "PE"): decay * 0.5}
+    return PR.Day(d, expiry or d + timedelta(days=2), _spot_df(spot), _opts(d, legs))
+
+
+def test_extract_keeps_strikes_near_the_money_and_minute_numbers():
+    d = date(2023, 12, 19)
+    ts = [datetime.combine(d, time(9, 15), tzinfo=IST) + timedelta(minutes=m) for m in (0, 5)]
+    rows = [{"timestamp": t.isoformat(), "open": 50, "high": 51, "low": 49, "close": 50, "volume": 1, "open_interest": 1,
+             "trading_day": d.isoformat(), "symbol": "NIFTY", "strike": k, "option_type": "CE", "expiry": "2023-12-21"}
+            for t in ts for k in (20000, 20300, 21000)]
+    spot = pd.Series([20010.0, 20012.0], index=pd.DatetimeIndex(ts))
+    out = PR.extract_expiry(pd.DataFrame(rows), spot, "NIFTY")
+    assert sorted(out["strike"].unique()) == [20000.0, 20300.0] and sorted(out["m"].unique()) == [0, 5]
+    assert out["expiry"].iloc[0] == "2023-12-21"
+
+
+def test_selling_a_decaying_straddle_makes_money_and_a_spike_stops_the_leg():
+    d = date(2023, 12, 19)
+    t = PR.sell_pair(_flat_day(d), "S", "NIFTY", "09:20", 0, "LEG50", 50)
+    assert t.direction == -1 and t.net > 0 and t.exit_reason == "time" and t.r_net > 0
+    spike = np.linspace(100, 40, 375).copy()
+    spike[100:] = 200.0                                                    # call doubles at 10:55
+    t2 = PR.sell_pair(_flat_day(d, ce_path=spike), "S", "NIFTY", "09:20", 0, "LEG50", 50)
+    assert t2.exit_reason == "stop" and t2.net < t.net
+    t3 = PR.sell_pair(_flat_day(d, ce_path=spike), "S", "NIFTY", "09:20", 0, "COMB30", 50)
+    assert t3.exit_reason == "stop"
+
+
+def test_buying_a_breakout_uses_the_premium_and_hits_its_target():
+    d = date(2023, 12, 19)
+    spot = np.concatenate([np.full(40, 20000.0), np.linspace(20000, 20300, 335)])
+    ce = np.concatenate([np.full(40, 100.0), np.linspace(100, 260, 335)])
+    t = PR.buy_breakout(_flat_day(d, ce_path=ce, spot=spot), "B", "NIFTY", 30, "T60", 50)
+    assert t is not None and t.direction == 1 and t.exit_reason == "target" and t.r_net > 1.5
+
+
+def test_calm_days_compare_vix_with_its_own_recent_median():
+    ds = [date(2024, 1, 1) + timedelta(days=i) for i in range(30)]
+    vix = {d: {"close": 15.0} for d in ds}
+    vix[ds[24]] = {"close": 10.0}
+    assert ds[25] in PR.calm_days(vix) and ds[26] not in PR.calm_days(vix)
+
+
+def test_rules_have_unique_ids():
+    R = PR.rules()
+    assert len(R) == 60 and len({r["id"] for r in R}) == 60
+
+
+def test_a_planted_selling_edge_is_found(monkeypatch):
+    days, d = [], date(2022, 1, 3)
+    rng = np.random.default_rng(1)
+    while len(days) < 300:
+        if d.weekday() < 5:
+            noise = 1 + rng.normal(0, 0.02, 375).cumsum() * 0.05
+            decay = np.linspace(100, 45, 375) * noise
+            ce = decay.copy()
+            if len(days) % 5 == 0:
+                ce[60:] = 260.0                                           # one day in five the call explodes
+            days.append(_flat_day(d, ce_path=ce, pe_path=decay))
+        d += timedelta(days=1)
+    monkeypatch.setattr(PR, "load_days", lambda sym, data_dir=None: days)
+    rep = PR.run_premium("NIFTY50", 50, None, log=lambda m: None)
+    assert rep["sessions"] == 300 and not rep["vix_filter"]
+    assert any(c.startswith("SELL-STRADDLE-0920") for c in rep["candidates"])
+    assert not any(c.startswith("BUY") for c in rep["candidates"])
+    assert "Real-premium option test finished" in PR.summary_text({"NIFTY50": rep})
