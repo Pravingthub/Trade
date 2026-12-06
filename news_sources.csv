@@ -10,4 +10,5 @@ nse_results,0,,NSE (paste the Financial Results feed URL from nseindia.com/rss-f
 et_markets,1,https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms,Economic Times Markets,NIFTY50|BANKNIFTY
 moneycontrol_latest,1,https://www.moneycontrol.com/rss/latestnews.xml,Moneycontrol,NIFTY50|BANKNIFTY
 livemint_markets,1,https://www.livemint.com/rss/markets,Mint Markets,NIFTY50|BANKNIFTY
-bs_markets,1,https://www.business-standard.com/rss/markets-106.rss,Business Standard Markets,NIFTY50|BANKNIFTY
+bs_markets,0,https://www.business-standard.com/rss/markets-106.rss,Business Standard Markets,NIFTY50|BANKNIFTY
+# bs_markets is off: Business Standard refuses automated readers (HTTP 403).
