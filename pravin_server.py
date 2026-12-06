@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 import math
+import re
 import threading
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -139,6 +140,7 @@ class Engine:
                 p["open"] = px
             p.update(price=px, ts=ts.isoformat())
             self._follow(iid, ts, px)
+            self._closing(ts)
             out = [self._alert(w, a) for a in w.on_tick(ts, px)]
             last = self._drv_checked.get(iid)
             if not self.catching_up and (last is None or (ts - last).total_seconds() >= 30):
@@ -153,13 +155,20 @@ class Engine:
 
     def _action(self, now: datetime, inst: list[dict]) -> dict:
         """One answer to "what do I do right now?" for the top of the desk."""
-        for r in self.alerts:
+        for r in self.alerts:                           # newest first
+            if r.kind == "notice":
+                age = (now - datetime.fromisoformat(r.at)).total_seconds()
+                if 0 <= age <= self.NOTICE_FOR_S:
+                    return {"type": "notice", "id": r.id, "style": r.data["style"], "headline": r.data["headline"],
+                            "lines": [r.data["why"]], "at": r.at}
+                continue
             if r.kind != "setup" or r.status != "open" or not (r.data or {}).get("headline"):
                 continue
             age = (now - datetime.fromisoformat(r.at)).total_seconds()
             if 0 <= age <= self.ACT_FOR_MIN * 60:
                 o = r.data["option_plan"]
                 return {"type": "trade", "id": r.id, "demo": self.mode != "live", "headline": r.data["headline"],
+                        "side": r.data.get("side"),
                         "unproven": not r.data.get("validated"),
                         "setup": r.data.get("name") or r.data.get("setup"), "at": r.at, "age_s": age,
                         "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
@@ -177,21 +186,98 @@ class Engine:
                      "🟡 UNPROVEN if not (none has passed yet, so treat it as paper).")
         return {"type": "none", "headline": "NO TRADE · wait", "lines": lines}
 
+    NOTICE_FOR_S = 180                                 # a "don't take it" / "exit now" card stays up this long
+    REVERSAL_SHARE = 0.5                               # an untaken idea is called off once price goes this far toward its stop
+
     def _follow(self, iid: str, ts: datetime, px: float) -> None:
-        """Did each live suggestion reach its target or stop first (or close at 15:15)?"""
+        """Track every live suggestion: tell you when to skip it (it reversed before you got in) and,
+        once you took it, when to get out (stop, target or 15:15). Also records each outcome."""
         if not self.open_sugg:
             return
         import pravin_trades as TR
         for sid, sg in list(self.open_sugg.items()):
             if sg.get("instrument") != iid:
                 continue
+            rec = next((r for r in self.alerts if r.id == sid), None)
+            took = rec is not None and rec.status == "took"
+            try:
+                age = (ts - datetime.fromisoformat(rec.at)).total_seconds() if rec else 1e9
+            except (TypeError, ValueError):
+                age = 1e9
+            waiting = rec is not None and rec.status == "open" and age <= self.ACT_FOR_MIN * 60
             res = TR.track(sg, ts, px)
+            if res is None and waiting and not sg.get("warned"):
+                d = 1 if sg["side"] == "long" else -1
+                risk = abs(sg["entry"] - sg["stop"]) or 1e-9
+                if (sg["entry"] - px) * d >= self.REVERSAL_SHARE * risk:
+                    sg["warned"] = True                # still markable: you may already be in it
+                    self._notice(rec, ts, "cancel", "❌ DON'T TAKE IT",
+                                 f"{self._name(iid)} reversed to {px:,.0f}, more than halfway to the stop "
+                                 f"{sg['stop']:,.0f}. The setup failed: skip it. If you already took it, "
+                                 f"keep your stop; don't move it.")
             if res:
+                kind = res[0]
+                maybe = rec is not None and rec.status == "open" and not waiting   # unanswered on the desk (maybe taken on Telegram)
+                if took or maybe:
+                    msg = {"stop": ("exit", "🛑 STOP HIT: EXIT NOW", "the index reached the stop. Sell the option now."),
+                           "target": ("profit", "🎯 TARGET HIT: SELL NOW", "the index reached the target. Book the profit."),
+                           "time": ("exit", "⏰ 15:15: EXIT NOW", "time is up for the day. Sell the option now.")}[kind]
+                    self._notice(rec, ts, msg[0], msg[1] if took else "IF YOU TOOK IT: " + msg[1],
+                                 f"{self._name(iid)} at {px:,.0f}: {msg[2]}")
+                elif waiting:                          # not answered yet: say both what to skip and what to do if in
+                    if kind == "stop":
+                        self._notice(rec, ts, "cancel", "❌ DON'T TAKE IT",
+                                     f"{self._name(iid)} hit the stop {sg['stop']:,.0f}. If you didn't take it, skip it. "
+                                     f"If you did: sell the option now.")
+                    elif kind == "target":
+                        self._notice(rec, ts, "cancel", "⌛ TOO LATE: DON'T CHASE",
+                                     f"{self._name(iid)} already reached the target {sg['target']:,.0f}. If you didn't "
+                                     f"take it, don't chase it. If you did: sell now and book the profit.")
                 try:
                     TR.set_outcome(self.con, sid, res[0], res[1], ts)
                 except Exception as e:
                     print("outcome not saved:", e)
                 self.open_sugg.pop(sid, None)
+
+    CLOSING_AT = time(15, 10)
+
+    def _closing(self, ts: datetime) -> None:
+        """At 15:10 on a live day: a five-minute warning before the 15:15 exit (Telegram only if there was a trade idea)."""
+        t = ts.astimezone(IST)
+        if self.mode != "live" or self.catching_up or t.time() < self.CLOSING_AT or t.time() >= time(15, 30):
+            return
+        if getattr(self, "_closing_day", None) == t.date():
+            return
+        self._closing_day = t.date()
+        today = t.date().isoformat()
+        had_idea = any(r.kind == "setup" and r.at.startswith(today) for r in self.alerts)
+        self._notice(None, ts, "exit", "⏰ MARKET CLOSING: EXIT BY 15:15",
+                     "5 minutes left. Close any open intraday option positions now.", telegram=had_idea)
+
+    def _name(self, iid: str) -> str:
+        return {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, iid)
+
+    def _notice(self, rec: AlertRec | None, ts: datetime, style: str, headline: str, why: str,
+                telegram: bool = True) -> None:
+        """A follow-up to a trade card (or a day-level warning), on the desk (card + popup) and on Telegram."""
+        if rec is not None:
+            plan = (rec.data or {}).get("option_plan") or {}
+            sym = plan.get("symbol") or (rec.data or {}).get("headline", "")[:40]
+            exp = plan.get("expiry", "")
+            title = f"{headline}: {sym}" + (f" ({exp})" if exp else "")
+            nid, iid, for_id = f"{rec.id}-{style}", rec.iid, rec.id
+        else:
+            title, nid, iid, for_id = headline, f"day-{style}-{ts:%Y%m%d%H%M}", "", None
+        text = f"{title}\n{why}"
+        n = AlertRec(nid, "notice", text, ts.isoformat(), iid,
+                     {"for": for_id, "style": style, "headline": title, "why": why}, None)
+        self.alerts.appendleft(n)
+        self.version += 1
+        if telegram and self.tg is not None and not self.catching_up:
+            try:
+                self.tg.notify(text, loud=True, key=f"notice-{n.id}")
+            except Exception as e:
+                print("telegram failed:", e)
 
     def catch_up(self, bars: dict[str, pd.DataFrame], prefix: str = "⏪ Before the desk started: ") -> int:
         """Started mid-session: play today's finished 5-minute candles through the watchers first, so
@@ -693,9 +779,13 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
             return await call_next(request)
         from urllib.parse import quote
         nxt = request.url.path if request.url.path.startswith("/") and not request.url.path.startswith("//") else "/"
+        if nxt == "/" and re.fullmatch(r"test=[a-z]+", request.url.query or ""):
+            nxt = "/?" + request.url.query                 # the desk's alert test survives the password page
         return RedirectResponse("/login" + (f"?next={quote(nxt)}" if nxt != "/" else ""))
 
     def _safe_next(nxt: str) -> str:
+        if re.fullmatch(r"/\?test=[a-z]+", nxt or ""):
+            return nxt
         return nxt if nxt in ("/", "/kite/login", "/setup", "/summary", "/trades", "/lab") else "/"
 
     @app.get("/login", response_class=HTMLResponse)

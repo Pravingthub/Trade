@@ -358,3 +358,72 @@ def test_live_untested_setups_come_with_full_details_labelled_unproven(day):
     assert act["type"] == "trade" and act["unproven"] and act["option"]["premium"] > 0
     rec2 = e._alert(w, Alert("v-setup", "setup", "NIFTY: test", at + timedelta(minutes=5), {**base, "validated": True}))
     assert rec2.text.startswith("🟢 TRADE NOW\n") and "NIFTY" in rec2.text
+
+
+def _live_idea(e, key, at, side="long"):
+    w = e.watchers["NIFTY50"]
+    e.open_sugg.clear()                                  # the shared demo engine may hold ideas from other tests
+    e.mode, e.con = "live", __import__("sqlite3").connect(":memory:")
+    e.con.row_factory = __import__("sqlite3").Row
+    d = 1 if side == "long" else -1
+    data = {"instrument": "NIFTY50", "side": side, "entry": 25700.0, "stop": 25700.0 - d * 60, "target": 25700.0 + d * 120,
+            "qty": 65, "setup": "CPR-NARROW-OPEN", "validated": False}
+    return e._alert(w, Alert(key, "setup", "NIFTY: test", at, data))
+
+
+def test_an_untaken_idea_that_reverses_is_called_off_on_desk_and_telegram(day):
+    e, _ = day
+    sent = []
+    e.tg = type("T", (), {"notify": lambda self, text, **k: sent.append(text) or "sent"})()
+    at = datetime(2026, 11, 30, 10, 0, tzinfo=IST)
+    rec = _live_idea(e, "rev-setup", at)
+    sent.clear()
+    e._follow("NIFTY50", at + timedelta(minutes=3), 25690.0)                 # small wobble: nothing
+    assert not sent and rec.status == "open"
+    e._follow("NIFTY50", at + timedelta(minutes=4), 25668.0)                 # 32 of 60 points toward the stop
+    assert sent and sent[0].startswith("❌ DON'T TAKE IT: NIFTY")
+    a = e._action(at + timedelta(minutes=5), [])
+    assert a["type"] == "notice" and a["style"] == "cancel"
+    assert e._action(at + timedelta(minutes=9), [])["type"] != "notice"      # the warning card goes away
+    e._follow("NIFTY50", at + timedelta(minutes=6), 25660.0)                 # warned once, not every tick
+    assert len(sent) == 1
+
+
+def test_a_taken_trade_gets_an_exit_call_at_the_stop_and_target(day):
+    e, _ = day
+    sent = []
+    e.tg = type("T", (), {"notify": lambda self, text, **k: sent.append(text) or "sent"})()
+    at = datetime(2026, 11, 30, 10, 0, tzinfo=IST)
+    rec = _live_idea(e, "tk-setup", at, side="short")
+    rec.status = "took"
+    sent.clear()
+    e._follow("NIFTY50", at + timedelta(minutes=30), 25580.0)                # short hit its target
+    assert sent and sent[0].startswith("🎯 TARGET HIT: SELL NOW") and "tk-setup" not in str(e.open_sugg)
+    rec2 = _live_idea(e, "late-setup", at + timedelta(minutes=40))
+    sent.clear()
+    e._follow("NIFTY50", at + timedelta(minutes=45), 25830.0)                # target before you got in
+    assert rec2.status == "open" and sent[0].startswith("⌛ TOO LATE") and "If you did" in sent[0]
+
+
+def test_a_closing_warning_at_1510_once_a_day(day):
+    e, _ = day
+    sent = []
+    e.tg = type("T", (), {"notify": lambda self, text, **k: sent.append(text) or "sent"})()
+    e.mode, e.catching_up = "live", False
+    e._closing(datetime(2026, 11, 30, 15, 9, tzinfo=IST))
+    assert not any(r.id.startswith("day-exit") for r in e.alerts)
+    e._closing(datetime(2026, 11, 30, 15, 10, 5, tzinfo=IST))
+    e._closing(datetime(2026, 11, 30, 15, 11, tzinfo=IST))
+    notes = [r for r in e.alerts if r.id.startswith("day-exit")]
+    assert len(notes) == 1 and "EXIT BY 15:15" in notes[0].text
+    a = e._action(datetime(2026, 11, 30, 15, 11, tzinfo=IST), [])
+    assert a["type"] == "notice" and a["style"] == "exit"
+
+
+def test_the_alert_test_link_survives_the_password_page():
+    c = TestClient(PS.create_app(lambda: None, password="pw1"), follow_redirects=False)
+    assert c.get("/?test=buy").headers["location"] == "/login?next=/%3Ftest%3Dbuy"
+    r = c.post("/login", content="pw=pw1&next=%2F%3Ftest%3Dbuy", headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.headers["location"] == "/?test=buy"
+    r = c.post("/login", content="pw=pw1&next=%2F%3Fx%3D%3Cscript%3E", headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.headers["location"] == "/"

@@ -58,6 +58,17 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .t-cpr{background:var(--cpr-t);color:var(--cpr)}.t-n{background:var(--panel2);color:var(--ink)}
 .act{border-width:2px}.act.trade{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
 .act.none,.act.closed{border-color:var(--line)}
+.act.notice.cancel,.act.notice.exit{border-color:var(--bear);background:linear-gradient(180deg,var(--bear-t),var(--panel) 70%)}
+@keyframes flashG{0%,100%{box-shadow:0 0 0 0 rgba(53,196,124,0),inset 0 0 0 999px rgba(53,196,124,0)}
+  50%{box-shadow:0 0 0 7px rgba(53,196,124,1),0 0 34px 10px rgba(53,196,124,.65),inset 0 0 0 999px rgba(53,196,124,.26)}}
+@keyframes flashR{0%,100%{box-shadow:0 0 0 0 rgba(240,98,90,0),inset 0 0 0 999px rgba(240,98,90,0)}
+  50%{box-shadow:0 0 0 7px rgba(240,98,90,1),0 0 34px 10px rgba(240,98,90,.65),inset 0 0 0 999px rgba(240,98,90,.26)}}
+.flash-g{animation:flashG .9s ease-in-out infinite;border-color:var(--bull)!important;border-width:3px!important}
+.flash-r{animation:flashR .9s ease-in-out infinite;border-color:var(--bear)!important;border-width:3px!important}
+.overlay .card.flash-g{animation:pop .25s ease-out,flashG .9s ease-in-out .25s infinite}
+.overlay .card.flash-r{animation:pop .25s ease-out,flashR .9s ease-in-out .25s infinite}
+@media (prefers-reduced-motion:reduce){.flash-g,.flash-r{animation-duration:1.6s}}
+.act.notice.profit{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
 .act .big{font-size:26px;font-weight:700;letter-spacing:.01em;line-height:1.2}
 .act .lbl{font-size:12px;font-weight:800;letter-spacing:.12em;color:var(--bull)}
 .act .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:12px 0}
@@ -141,12 +152,31 @@ function render() {
   action(); tiles(); chart(); now(); drivers(); feed(); of(); dv(); hist();
 }
 
+// ---------------------------------------------------------------- test mode: /?test=buy|sell|reversal|target|closing
+const TEST = new URLSearchParams(location.search).get("test"), TEST_AT = new Date().toISOString();
+function testAction() {
+  if (!TEST || Date.now() - Date.parse(TEST_AT) > 90000) return null;
+  const opt = (type, prem) => ({ symbol: `NIFTY25DEC25700${type}`, type, premium: prem, stop: +(prem * 0.68).toFixed(2),
+    target: +(prem * 1.63).toFixed(2), qty: 65, lots: 1, lot: 65, risk_rs: 1950, per_lot_risk: 1950, over_budget: true, estimated: true });
+  const trade = (side, type) => ({ type: "trade", id: "test-" + side + TEST_AT, demo: false, unproven: true, side, setup: "TEST ALERT",
+    at: TEST_AT, age_s: (Date.now() - Date.parse(TEST_AT)) / 1000,
+    headline: `BUY NIFTY 25,700 ${type} (Tue 08 Dec) · TEST`, option: opt(type, 95),
+    index: { side, instrument: "NIFTY50", entry: 25700, stop: side === "long" ? 25640 : 25760, target: side === "long" ? 25820 : 25580 } });
+  const note = (style, headline, why) => ({ type: "notice", id: "test-" + style + TEST_AT, style, headline, lines: [why], at: TEST_AT });
+  return { buy: trade("long", "CE"), sell: trade("short", "PE"),
+    reversal: note("cancel", "❌ DON'T TAKE IT: NIFTY 25,700 CE (TEST)", "NIFTY reversed to 25,668, more than halfway to the stop 25,640. The setup failed: skip it."),
+    target: note("profit", "🎯 TARGET HIT: SELL NOW: NIFTY 25,700 CE (TEST)", "NIFTY at 25,820: the index reached the target. Book the profit."),
+    closing: note("exit", "⏰ MARKET CLOSING: EXIT BY 15:15 (TEST)", "5 minutes left. Close any open intraday option positions now.") }[TEST] || null;
+}
+if (TEST) setTimeout(() => { if (!S) { S = { mode: "idle", instruments: [], alerts: [] }; try { action(); } catch (e) {} } }, 1500);
+
 // ---------------------------------------------------------------- "what do I do now?"
 let audio = null, poppedFor = null;
 try { poppedFor = localStorage.getItem("vr-pop"); } catch (e) {}
 function unlock() {
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
   $("sound").hidden = true; try { localStorage.setItem("vr-sound", "1"); } catch (e) {}
+  if (alarmOn && sirenN === 0) setTimeout(() => { siren(); sirenN++; }, 50);
 }
 // Phones allow sound only after a tap on the page; any tap anywhere counts, so after the first
 // time the reminder stays hidden: the next tap anywhere (a link, a card, the chart) switches sound on.
@@ -162,6 +192,44 @@ function ding() {
       g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + t + 0.22); o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.25); });
   } catch (e) {}
   try { navigator.vibrate && navigator.vibrate([350, 150, 350, 150, 600]); } catch (e) {}
+}
+// ---------------------------------------------------------------- the alarm: flashing box + siren
+let alarmOn = false, alarmT = null, sirenN = 0;
+const ALARM_MAX_S = 60, SIREN_EVERY_S = 8, SIREN_MAX = 4;
+function siren() {                                    // a rising-falling emergency tone, ~3 seconds
+  try {
+    if (!audio) return;
+    const t0 = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
+    o.type = "sawtooth"; o.connect(g); g.connect(audio.destination);
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.45, t0 + 0.05);
+    for (let k = 0; k < 6; k++) {
+      o.frequency.setValueAtTime(650, t0 + k * 0.5); o.frequency.linearRampToValueAtTime(1450, t0 + k * 0.5 + 0.45);
+    }
+    g.gain.setValueAtTime(0.45, t0 + 2.9); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 3.0);
+    o.start(t0); o.stop(t0 + 3.05);
+  } catch (e) {}
+  try { navigator.vibrate && navigator.vibrate([500, 150, 500, 150, 900]); } catch (e) {}
+}
+function alarm(color) {                               // color: "g" green or "r" red
+  stopAlarm();
+  alarmOn = color; sirenN = 0;
+  paintAlarm();
+  const tick = () => { if (!alarmOn) return; if (sirenN < SIREN_MAX) { siren(); sirenN++; } };
+  tick();
+  alarmT = setInterval(tick, SIREN_EVERY_S * 1000);
+  setTimeout(() => { if (alarmOn === color) stopAlarm(); }, ALARM_MAX_S * 1000);
+}
+function paintAlarm() {                               // the action card and the popup box glow; the words stay still
+  for (const el of [$("action"), $("pop").querySelector("section")]) {
+    if (!el) continue;
+    el.classList.remove("flash-g", "flash-r");
+    if (alarmOn) el.classList.add("flash-" + alarmOn);
+  }
+}
+function stopAlarm() {
+  alarmOn = false; clearInterval(alarmT); alarmT = null;
+  try { navigator.vibrate && navigator.vibrate(0); } catch (e) {}
+  paintAlarm();
 }
 function kiteForm(a) {
   const o = a.option;
@@ -196,33 +264,49 @@ function tradeCard(a, inPop) {
     </div></div>`;
 }
 function action() {
-  const a = S.action || { type: "closed", headline: "", lines: [] }, el = $("action");
+  const a = testAction() || S.action || { type: "closed", headline: "", lines: [] }, el = $("action");
   el.className = "card c12 act " + a.type;
   if (a.type === "trade") {
     el.innerHTML = tradeCard(a, false);
-    if (poppedFor !== a.id) {                         // a new trade: pop it up, sound, vibrate
+    if (poppedFor !== a.id) {                         // a new trade: pop it up, flash, siren, vibrate
       poppedFor = a.id; try { localStorage.setItem("vr-pop", a.id); } catch (e) {}
       $("pop").innerHTML = `<section class="card act trade">${tradeCard(a, true)}</section>`; $("pop").hidden = false;
-      ding(); flashTitle();
+      alarm(a.side === "short" ? "r" : "g"); flashTitle();
+    }
+  } else if (a.type === "notice") {                  // "don't take it" / "exit now": just as loud as a trade
+    el.className = "card c12 act notice " + a.style;
+    const body = `<div class="pb"><div class="big">${esc(a.headline)}</div><div style="font-size:17px;margin-top:6px">${esc(a.lines[0])}</div>
+      <div class="btns"><button onclick="closePop()">OK</button></div></div>`;
+    el.innerHTML = body;
+    if (poppedFor !== a.id) {
+      poppedFor = a.id; try { localStorage.setItem("vr-pop", a.id); } catch (e) {}
+      $("pop").innerHTML = `<section class="card act notice ${a.style}">${body}</section>`; $("pop").hidden = false;
+      alarm(a.style === "profit" ? "g" : "r"); flashTitle();
     }
   } else {
     el.innerHTML = `<div class="pb"><div class="big" style="font-size:20px">${a.type === "none" ? "⏸ " : ""}${esc(a.headline)}</div>
       <div class="muted">${(a.lines || []).map(esc).join("<br>")}</div></div>`;
     if (!$("pop").hidden) closePop();
+    if (alarmOn) stopAlarm();
   }
+  paintAlarm();
 }
 let flashT = null;
 function flashTitle() { clearInterval(flashT); let k = 0; const t0 = document.title;
   flashT = setInterval(() => { document.title = k++ % 2 ? t0 : "🔔 TRADE"; if (k > 30) { clearInterval(flashT); document.title = t0; } }, 800); }
-function closePop() { $("pop").hidden = true; }
+function closePop() { $("pop").hidden = true; stopAlarm(); }
 function copySym(s) { try { navigator.clipboard.writeText(s); toast("Copied " + s); } catch (e) { toast(s); } }
 async function decide(id, action, fill) {
+  stopAlarm();
+  if (String(id).startsWith("test-")) { closePop(); toast("Test only: nothing was recorded."); return; }
   const body = new URLSearchParams(fill ? { fill } : {});
   const r = await fetch(`/api/trades/${id}/${action}`, { method: "POST", body, headers: { "x-desk": "1" } })
     .then(x => x.json()).catch(() => ({ message: "Could not reach the server." }));
   closePop(); toast(r.message + (action === "took" ? " Record your exit on the Trades page." : ""));
 }
 function took(id) {
+  stopAlarm();
+  if (String(id).startsWith("test-")) return decide(id, "took");
   const p = prompt("At what premium did you buy? (leave empty to use the suggested price)");
   if (p === null) return;
   decide(id, "took", p.trim());
@@ -318,10 +402,10 @@ function feed() {
   $("acount").textContent = a.length ? `${a.length} today` : "";
   $("feed").innerHTML = a.length ? a.map(x => {
     const fresh = !seen.has(x.id); seen.add(x.id);
-    const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝", driver: "⚖️" }[x.kind] || "•";
+    const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝", driver: "⚖️", notice: "⚠️" }[x.kind] || "•";
     const acts = x.kind === "setup" ? (x.status === "open"
       ? `<div class="acts"><button onclick="act('${x.id}','took')">✅ I took it</button><button onclick="act('${x.id}','skip')">⏭ Skipped</button></div>`
-      : `<div class="m">${x.status === "missed" ? "Not actionable: it happened before the desk started" : "Marked: " + esc(x.status)}</div>`) : "";
+      : `<div class="m">${x.status === "missed" ? "Not actionable now (before the desk started, or the move already happened)" : x.status === "cancelled" ? "Called off: don't take it" : "Marked: " + esc(x.status)}</div>`) : "";
     return `<li class="${fresh && lastMsg > 1 ? "flash" : ""}"><div class="m">${icon} ${tm(x.at)} · ${esc(x.iid)}</div><div class="t">${esc(x.text)}</div>${acts}</li>`;
   }).join("") : '<li class="empty">No alerts yet. Stance changes, level crosses and setups appear here the moment they happen.</li>';
 }
