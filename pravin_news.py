@@ -69,9 +69,9 @@ RULES = [
     (r"\b(ceasefire|truce|peace (deal|accord|talks succeed))\b", 6, "de-escalation", "NIFTY50|BANKNIFTY", "supportive"),
     (r"\b(earthquake|tsunami|cyclone (hits|makes landfall))\b", 6, "natural disaster", "NIFTY50|BANKNIFTY", "adverse"),
     (r"\b(tariffs?|sanctions?|trade war|embargo)\b", 4, "trade conflict", "NIFTY50", "adverse"),
-    (r"(sensex|nifty|market|stocks?|bank nifty)\W+(\w+\W+){0,3}(crash\w*|plunge\w*|tank\w*|tumble\w*|bloodbath|meltdown)|"
+    (r"(?<!penny )(sensex|nifty|bank nifty|dalal street|markets?)\W+(\w+\W+){0,3}(crash\w*|plunge\w*|tank\w*|tumble\w*|bloodbath|meltdown)|"
      r"biggest (single-day )?fall|lower circuit", 6, "market sell-off", "NIFTY50|BANKNIFTY", "adverse"),
-    (r"(sensex|nifty|market|stocks?|bank nifty)\W+(\w+\W+){0,3}(soar\w*|surge\w*|zoom\w*|skyrocket\w*)|biggest (single-day )?gain",
+    (r"(sensex|nifty|bank nifty|dalal street|markets?)\W+(\w+\W+){0,3}(soar\w*|surge\w*|zoom\w*|skyrocket\w*)|biggest (single-day )?gain",
      4, "market surge", "NIFTY50|BANKNIFTY", "supportive"),
     (r"(circuit breaker|trading halt\w*|market halt\w*|(nse|bse) (glitch|outage|technical (issue|glitch)))", 8,
      "trading halt or outage", "NIFTY50|BANKNIFTY", None),

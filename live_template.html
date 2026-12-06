@@ -191,7 +191,7 @@ function ctxPanel() {
       <div class="m">${esc(n.at)} · ${esc(n.publisher)} · ${esc(n.reasons || "")}${lean(n.bias)}</div></li>`).join("")
     : '<li class="empty">No important headlines in the last 6 hours.</li>';
   const g = c.global;
-  if (!g || !g.items.length) { $("cgl").innerHTML = '<p class="empty">Not set up yet (needs a free FRED key).</p>'; return; }
+  if (!g || !g.items.length) { $("cgl").innerHTML = '<p class="empty">No global data yet. It is fetched at 7:50 AM on trading days (needs FRED_API_KEY in the server\'s .env).</p>'; return; }
   const tone = { "risk-on": "🟢 risk-on (supportive)", "risk-off": "🔴 risk-off (adverse)", shock: "🚨 SHOCK", mixed: "⚪ mixed" }[g.tone] || g.tone;
   $("cgl").innerHTML = `<div style="margin-bottom:8px"><b>${esc(tone)}</b> <span class="s">as of ${esc(g.as_of)}</span>${g.shocks.length ? `<div class="bear">${esc(g.shocks.join(" · "))}</div>` : ""}</div>
     <div class="gl">${g.items.map(i => `<div>${esc(i.name)}${i.stale ? ' <span class="s">(old)</span>' : ""}</div>
