@@ -153,9 +153,21 @@ function render() {
 }
 
 // ---------------------------------------------------------------- test mode: /?test=buy|sell|reversal|target|closing
-const TEST = new URLSearchParams(location.search).get("test"), TEST_AT = new Date().toISOString();
+// Like the real day: one tap when you open the desk, then the alert arrives later on its own, with the siren.
+const TEST = new URLSearchParams(location.search).get("test");
+let TEST_AT = null;
+function startTest() {
+  unlock();
+  const c = $("teststart"); if (c) c.textContent = "⏳ Alert coming in 5 seconds: don't touch the screen…";
+  setTimeout(() => { TEST_AT = new Date().toISOString(); if (c) c.remove(); if (S) action(); }, 5000);
+}
+if (TEST) document.addEventListener("DOMContentLoaded", () => {
+  const c = document.createElement("div"); c.id = "teststart"; c.className = "chip"; c.style.bottom = "120px";
+  c.style.fontSize = "16px"; c.textContent = "▶ TEST: tap here, as you would when opening the desk in the morning";
+  c.onclick = startTest; document.body.appendChild(c);
+});
 function testAction() {
-  if (!TEST || Date.now() - Date.parse(TEST_AT) > 90000) return null;
+  if (!TEST || !TEST_AT || Date.now() - Date.parse(TEST_AT) > 90000) return null;
   const opt = (type, prem) => ({ symbol: `NIFTY25DEC25700${type}`, type, premium: prem, stop: +(prem * 0.68).toFixed(2),
     target: +(prem * 1.63).toFixed(2), qty: 65, lots: 1, lot: 65, risk_rs: 1950, per_lot_risk: 1950, over_budget: true, estimated: true });
   const trade = (side, type) => ({ type: "trade", id: "test-" + side + TEST_AT, demo: false, unproven: true, side, setup: "TEST ALERT",
