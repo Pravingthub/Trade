@@ -176,6 +176,8 @@ def insights_message(data: dict, run_at: datetime) -> str:
 
 
 def setup_message(alert_text: str, paper: bool) -> str:
+    if alert_text.startswith(("🟢 TRADE NOW", "🟡 UNPROVEN", "🟢 DEMO TRADE")):
+        return alert_text                       # already a full trade card
     return ("🟢 SETUP TRIGGERED" + (" · PAPER TRADE" if paper else "")) + "\n" + alert_text
 
 

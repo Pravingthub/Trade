@@ -246,3 +246,37 @@ def page_html(con, message: str = "") -> str:
     return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='theme-color' content='#0e1116'>"
             f"<title>Vriddhi trades</title><style>{css}</style><p><a href='/'>← Live desk</a></p><h2>Trade suggestions</h2>"
             + msg + head + empty + "".join(cards))
+
+
+def trade_text(tag: str, plan: dict, data: dict, details: str = "", valid_min: int = 20) -> str:
+    """The trade alert as a short card: the numbers you act on first, one per line; the reasoning last."""
+    up = data.get("side") == "long"
+    exp = plan.get("expiry", "")
+    try:
+        exp = datetime.fromisoformat(str(exp)).strftime("%a %d %b")
+    except ValueError:
+        pass
+    est = " (estimated)" if plan.get("estimated") else ""
+    if plan.get("over_budget"):
+        size = f"1 lot = {plan.get('lot')} qty · risk ₹{plan['per_lot_risk']:,.0f} ⚠️ above your limit"
+    else:
+        size = f"{max(plan.get('lots') or 1, 1)} lot = {plan['qty']} qty · risk ₹{plan['risk_rs']:,.0f}"
+    sym = f"{plan.get('name', '')} {plan['strike']:,.0f} {plan['type']}".strip()
+    L = [tag.strip().rstrip(":"),
+         "",
+         f"📈 {sym}" if up else f"📉 {sym}",
+         f"Expiry: {exp}",
+         f"View: market {'UP' if up else 'DOWN'} → BUY the {'call (CE)' if plan['type'] == 'CE' else 'put (PE)'}",
+         "",
+         f"✅ BUY at:    ₹{plan['premium']:,.2f} or lower{est}",
+         f"🛑 STOP:      ₹{plan['stop']:,.2f}  (sell if it falls here)",
+         (f"🎯 TARGET:    ₹{plan['target']:,.2f}  (sell here)" if plan.get("target") else "🎯 TARGET:    none, trail the stop"),
+         "⏰ EXIT by:   15:15 at the latest",
+         f"📦 SIZE:      {size}",
+         "",
+         f"Index: {plan.get('name') or data.get('instrument', '')} entry {data['entry']:,.0f} · "
+         f"index stop {data['stop']:,.0f} · index target {data['target']:,.0f}",
+         f"Valid for about {valid_min} minutes."]
+    if details:
+        L += ["", "Details: " + details]
+    return "\n".join(L)

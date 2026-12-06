@@ -323,7 +323,7 @@ def test_what_do_i_do_now_answer():
     side = found["index"]["side"]
     assert (o["type"] == "CE") == (side == "long")                      # calls for longs, puts for shorts
     rec = next(r for r in e.alerts if r.id == found["id"])
-    assert rec.text.startswith("🟢 DEMO TRADE:")
+    assert rec.text.startswith("🟢 DEMO TRADE") and "✅ BUY at:" in rec.text
     e.act(found["id"], "skip")
     assert e.state()["action"]["type"] != "trade" or e.state()["action"]["id"] != found["id"]
     e.mode = "review"
@@ -353,8 +353,8 @@ def test_live_untested_setups_come_with_full_details_labelled_unproven(day):
             "setup": "CPR-NARROW-OPEN"}
     at = datetime(2026, 11, 30, 10, 0, tzinfo=IST)
     rec = e._alert(w, Alert("u-setup", "setup", "NIFTY: test", at, {**base, "validated": False}))
-    assert rec.text.startswith("🟡 UNPROVEN · PAPER TRADE: BUY NIFTY") and "stop ₹" in rec.text
+    assert rec.text.startswith("🟡 UNPROVEN · PAPER TRADE") and "✅ BUY at:" in rec.text and "🛑 STOP:" in rec.text
     act = e._action(at + timedelta(minutes=1), [])
     assert act["type"] == "trade" and act["unproven"] and act["option"]["premium"] > 0
     rec2 = e._alert(w, Alert("v-setup", "setup", "NIFTY: test", at + timedelta(minutes=5), {**base, "validated": True}))
-    assert rec2.text.startswith("🟢 TRADE NOW: BUY NIFTY")
+    assert rec2.text.startswith("🟢 TRADE NOW\n") and "NIFTY" in rec2.text

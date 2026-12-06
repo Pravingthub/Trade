@@ -313,9 +313,10 @@ class Engine:
                     d = 1 if data["side"] == "long" else -1
                     plan = self._option_for(w, data["entry"], d, data["stop"], data["target"], a.at)
                     data["option_plan"], data["headline"] = plan, plan["headline"]
-                    tag = ("🟢 DEMO TRADE: " if self.mode != "live" else "🟢 TRADE NOW: " if data.get("validated")
-                           else "🟡 UNPROVEN · PAPER TRADE: ")
-                    a.text = tag + plan["headline"] + "\n" + a.text
+                    tag = ("🟢 DEMO TRADE (simulated day)" if self.mode != "live" else "🟢 TRADE NOW" if data.get("validated")
+                           else "🟡 UNPROVEN · PAPER TRADE (not tested, your call)")
+                    import pravin_trades as TR
+                    a.text = TR.trade_text(tag, plan, data, details=a.text, valid_min=self.ACT_FOR_MIN)
                 except Exception as e:
                     print("option plan failed:", e)
         aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
