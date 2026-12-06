@@ -427,3 +427,43 @@ def test_the_alert_test_link_survives_the_password_page():
     assert r.headers["location"] == "/?test=buy"
     r = c.post("/login", content="pw=pw1&next=%2F%3Fx%3D%3Cscript%3E", headers={"content-type": "application/x-www-form-urlencoded"})
     assert r.headers["location"] == "/"
+
+
+def test_big_news_pauses_new_ideas_and_rings_once(day):
+    from datetime import timezone
+    e, _ = day
+    sent = []
+    e.tg = type("T", (), {"notify": lambda self, text, **k: sent.append(text) or "sent"})()
+    e.mode, e.catching_up, e.events = "live", False, []
+    now = datetime(2026, 11, 30, 5, 30, tzinfo=timezone.utc)                       # 11:00 IST
+    item = {"id": "n1", "title": "Missile strike near border; Sensex crashes 900 points", "publisher": "ET Markets",
+            "impact": "high", "score": 13, "bias": "adverse", "reasons": "geopolitical shock",
+            "published_utc": "2026-11-30T05:28:00+00:00"}
+    old = {**item, "id": "n0", "published_utc": "2026-11-30T03:00:00+00:00"}       # 2.5 hours old: history
+    assert e.on_news([old], now) == 0 and not sent
+    assert e.on_news([item], now) == 1 and sent[-1].startswith("📰 BIG NEWS: Missile strike")
+    assert e.on_news([item], now) == 0                                               # same headline: once
+    a = e._action(now, [])
+    assert a["type"] == "notice" and a["style"] == "news"
+    rec = _live_idea(e, "news-setup", now + timedelta(minutes=5))
+    assert rec.kind == "paused" and "held back" in rec.text and "11:15" in rec.text
+    assert e._action(now + timedelta(minutes=6), [])["headline"].startswith("⏸ PAUSED")
+    second = {**item, "id": "n2", "title": "War fears deepen", "published_utc": "2026-11-30T05:33:00+00:00"}
+    n = len(sent)
+    e.on_news([second], now + timedelta(minutes=4))
+    assert len(sent) == n                                                            # quiet within 10 minutes
+    rec2 = _live_idea(e, "after-setup", now + timedelta(minutes=30))
+    assert rec2.kind == "setup"                                                      # pause over
+
+
+def test_scheduled_event_window_holds_back_ideas(day):
+    from datetime import time as T
+    e, _ = day
+    e.tg = None
+    e.mode, e.catching_up = "live", False
+    e._news_pause = None
+    e.events = [{"name": "RBI policy decision", "impact": "high", "kind": "live", "time": T(10, 0),
+                 "pause": (T(9, 45), T(10, 45)), "note": ""}]
+    rec = _live_idea(e, "rbi-setup", datetime(2026, 11, 30, 10, 5, tzinfo=IST))
+    assert rec.kind == "paused" and "RBI policy decision at 10:00" in rec.text
+    e.events = []

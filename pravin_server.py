@@ -26,7 +26,7 @@ import re
 import threading
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -184,6 +184,11 @@ class Engine:
             lines.append(f"{i['name']}: {st}" + (f" · price {i['vs_cpr']} the CPR" if i.get("vs_cpr") else ""))
         lines.append("A trade appears here (with sound) when a setup triggers: 🟢 TRADE NOW if it passed the tests, "
                      "🟡 UNPROVEN if not (none has passed yet, so treat it as paper).")
+        import pravin_events as EV
+        lines += ["📅 " + EV.line(ev) for ev in (getattr(self, "events", None) or [])]
+        why = self._paused(now) if self.mode == "live" else None
+        if why:
+            return {"type": "none", "headline": "⏸ PAUSED · no new trades", "lines": [why] + lines}
         return {"type": "none", "headline": "NO TRADE · wait", "lines": lines}
 
     NOTICE_FOR_S = 180                                 # a "don't take it" / "exit now" card stays up this long
@@ -239,6 +244,61 @@ class Engine:
                     print("outcome not saved:", e)
                 self.open_sugg.pop(sid, None)
 
+    NEWS_PAUSE_MIN = 15                                 # no new trade ideas this long after big news
+    NEWS_ALERT_GAP_S = 600                              # at most one loud news alarm per 10 minutes
+    NEWS_FRESH_MIN = 30                                 # older headlines are history, not news
+
+    def _paused(self, at: datetime) -> str | None:
+        """Why new trade ideas are held back right now (big news, or a scheduled event window), or None."""
+        np_ = getattr(self, "_news_pause", None)
+        if np_ and at < np_[0]:
+            return f"big news at {np_[2].astimezone(IST):%H:%M} ({np_[1][:90]}); paused until {np_[0].astimezone(IST):%H:%M}"
+        import pravin_events as EV
+        ev = EV.pause_at(at.astimezone(IST), getattr(self, "events", None) or [])
+        if ev:
+            return f"{ev['name']} at {ev['time']:%H:%M}; no new trades {ev['pause'][0]:%H:%M}-{ev['pause'][1]:%H:%M}"
+        return None
+
+    def on_news(self, items: list[dict], now: datetime) -> int:
+        """New high-impact headlines: one loud alarm (desk + Telegram), and a pause on new trade ideas."""
+        with self.lock:
+            seen = self.__dict__.setdefault("_news_seen", set())
+            fresh = []
+            for it in items:
+                if it.get("id") in seen:
+                    continue
+                seen.add(it.get("id"))
+                if it.get("impact") != "high":
+                    continue
+                try:
+                    at = datetime.fromisoformat(it.get("published_utc") or it.get("ingested_utc") or "")
+                except ValueError:
+                    at = now
+                at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+                if (now - at).total_seconds() <= self.NEWS_FRESH_MIN * 60:
+                    fresh.append((it, at))
+            if not fresh:
+                return 0
+            fresh.sort(key=lambda x: -(x[0].get("score") or 0))
+            top, at = fresh[0]
+            until = now + timedelta(minutes=self.NEWS_PAUSE_MIN)
+            self._news_pause = (until, top["title"], now)
+            last = getattr(self, "_news_alerted", None)
+            if last is not None and (now - last).total_seconds() < self.NEWS_ALERT_GAP_S:
+                for it, _ in fresh:                     # within 10 minutes of the last alarm: listed quietly
+                    self.alerts.appendleft(AlertRec(f"news-{it['id']}", "news", f"📰 {it['title']} ({it.get('publisher', '')})",
+                                                    now.isoformat(), "", None, None))
+                self.version += 1
+                return len(fresh)
+            self._news_alerted = now
+            more = f" (+{len(fresh) - 1} more)" if len(fresh) > 1 else ""
+            lean = {"adverse": "usually bad for the market", "supportive": "usually good for the market"}.get(
+                top.get("bias"), "direction unclear")
+            why = (f"{top.get('publisher', '')} · {at.astimezone(IST):%H:%M} · {top.get('reasons', '')} ({lean}){more}. "
+                   f"New trade ideas paused until {until.astimezone(IST):%H:%M}. If you hold a trade, keep your stop.")
+            self._notice(None, now, "news", f"📰 BIG NEWS: {top['title'][:150]}", why, nid=f"news-{top['id']}")
+            return len(fresh)
+
     CLOSING_AT = time(15, 10)
 
     def _closing(self, ts: datetime) -> None:
@@ -258,7 +318,7 @@ class Engine:
         return {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, iid)
 
     def _notice(self, rec: AlertRec | None, ts: datetime, style: str, headline: str, why: str,
-                telegram: bool = True) -> None:
+                telegram: bool = True, nid: str | None = None) -> None:
         """A follow-up to a trade card (or a day-level warning), on the desk (card + popup) and on Telegram."""
         if rec is not None:
             plan = (rec.data or {}).get("option_plan") or {}
@@ -267,7 +327,8 @@ class Engine:
             title = f"{headline}: {sym}" + (f" ({exp})" if exp else "")
             nid, iid, for_id = f"{rec.id}-{style}", rec.iid, rec.id
         else:
-            title, nid, iid, for_id = headline, f"day-{style}-{ts:%Y%m%d%H%M}", "", None
+            title, iid, for_id = headline, "", None
+            nid = nid or f"day-{style}-{ts:%Y%m%d%H%M}"
         text = f"{title}\n{why}"
         n = AlertRec(nid, "notice", text, ts.isoformat(), iid,
                      {"for": for_id, "style": style, "headline": title, "why": why}, None)
@@ -388,6 +449,19 @@ class Engine:
         return plan
 
     def _alert(self, w: Watcher, a: Alert) -> AlertRec:
+        if a.kind == "setup" and self.mode == "live" and not self.catching_up:
+            why = self._paused(a.at)
+            if why:                                    # news-driven swings are not setups: no trade card
+                text = f"⏸ Trade idea held back: {why}. It was: {a.text[:160]}"
+                rec = AlertRec(hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10], "paused", text,
+                               a.at.isoformat(), w.iid, None, None)
+                self.alerts.appendleft(rec)
+                if self.tg is not None:
+                    try:
+                        self.tg.notify(text, loud=False, key=f"paused-{rec.id}")
+                    except Exception as e:
+                        print("telegram failed:", e)
+                return rec
         if a.kind == "setup":
             a = enrich_setup(a, w.iid, a.at, (self.derivs_fn() if self.derivs_fn else {}) or {}, self._of_bars(w.iid))
             dl = self.drivers.line(self._drv_view(w.iid))
@@ -1084,17 +1158,30 @@ def live_ready(setup_mod, store=None) -> bool:
         return False
 
 
+def _poll_news() -> list[dict]:
+    """Fetch every news feed once and return the last hour's high-impact headlines (runs in a worker thread)."""
+    import pravin_news as N
+    con = N.connect()
+    try:
+        N.fetch_all(con)
+        return N.latest(con, hours=1, min_impact="high")
+    finally:
+        con.close()
+
+
 async def live_supervisor(holder: dict, provider: str = "kite", live: bool = True):
     """Runs the scheduled jobs at exact minutes and (with Zerodha) starts the live feed once logged in."""
     import subprocess
     import sys
 
+    import pravin_events as EV
     import pravin_notify as NT
     import pravin_setup as S
     from pravin_kite import load_env, load_token
     from pravin_schedule import trading_calendar
     cal, done, tg = trading_calendar(), set(), NT.from_env()
     url = load_env().get("VRIDDHI_URL", "").rstrip("/")
+    last_news = None
     S.clear_interrupted()                                # a restart mid-setup leaves "running" behind
     while True:
         now = datetime.now(IST)
@@ -1106,6 +1193,12 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                     tg.notify(f"🔑 Log in to Zerodha for today: {url}/kite/login", loud=True, key=f"login-{now.date()}")
             elif job == "live":
                 pass                                   # handled below, as soon as a token exists
+            elif job == "events":
+                import pravin_brief as PB
+                msg = EV.morning_message(now.date(), EV.for_day(now.date(), cal.is_session),
+                                         PB.calendar_status(EV.EVENTS, now.date()))
+                if msg and tg:
+                    tg.notify(msg, loud=False, key=f"events-{now.date()}")
             else:
                 await asyncio.to_thread(subprocess.run, [sys.executable, "pravin_schedule.py", "run", job,
                                                          "--provider", provider], cwd=ROOT)
@@ -1124,6 +1217,7 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 e, routes = await asyncio.to_thread(live_engine, tg, True)
                 earlier = await asyncio.to_thread(todays_bars, e.kite, routes, datetime.now(IST))
                 n = await asyncio.to_thread(e.catch_up, earlier)
+                e.events = EV.for_day(now.date(), cal.is_session)
                 holder["engine"] = e
                 if n and tg:
                     tg.notify(f"⏪ Live desk started at {datetime.now(IST):%H:%M}; it first read today's {n} earlier "
@@ -1133,6 +1227,13 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
             except Exception as ex:
                 if tg:
                     tg.notify(f"🛠 Live desk could not start: {str(ex)[:150]}", loud=False, key=f"livefail-{now:%Y%m%d%H}")
+        cur = holder["engine"]
+        if market and cur is not None and cur.mode == "live" and (last_news is None or (now - last_news).total_seconds() >= 120):
+            last_news = now                            # sudden news: every 2 minutes during the session
+            try:
+                cur.on_news(await asyncio.to_thread(_poll_news), datetime.now(timezone.utc))
+            except Exception as ex:
+                print("news check failed:", ex)
         if live and not market and holder["engine"] is not None and holder["engine"].mode == "live" \
                 and now.time() >= time(15, 31):
             holder["engine"] = None

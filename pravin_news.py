@@ -62,6 +62,25 @@ RULES = [
     (r"inflation|cpi\b|wpi\b|gdp|index of industrial production|\biip\b|current account|forex reserves", 4, "macro data", "NIFTY50", None),
     (r"foreign portfolio|\bfpi\b|\bfii\b|external commercial", 3, "foreign flows", "NIFTY50", None),
     (r"circuit|surveillance|ban period|\basm\b|\bgsm\b", 3, "market surveillance", "NIFTY50", None),
+    # Sudden market-moving news (from the market-news feeds). Headline words only: transparent, and editable.
+    (r"(?<!price )(?<!turf )(?<!bidding )(?<!talent )(?<!star )\b(war|missiles?|air ?strikes?|terror\w*|blasts?|bomb\w*|"
+     r"invasion|military (strike|action)|border clash\w*)\b", 7,
+     "geopolitical shock", "NIFTY50|BANKNIFTY", "adverse"),
+    (r"\b(ceasefire|truce|peace (deal|accord|talks succeed))\b", 6, "de-escalation", "NIFTY50|BANKNIFTY", "supportive"),
+    (r"\b(earthquake|tsunami|cyclone (hits|makes landfall))\b", 6, "natural disaster", "NIFTY50|BANKNIFTY", "adverse"),
+    (r"\b(tariffs?|sanctions?|trade war|embargo)\b", 4, "trade conflict", "NIFTY50", "adverse"),
+    (r"(sensex|nifty|market|stocks?|bank nifty)\W+(\w+\W+){0,3}(crash\w*|plunge\w*|tank\w*|tumble\w*|bloodbath|meltdown)|"
+     r"biggest (single-day )?fall|lower circuit", 6, "market sell-off", "NIFTY50|BANKNIFTY", "adverse"),
+    (r"(sensex|nifty|market|stocks?|bank nifty)\W+(\w+\W+){0,3}(soar\w*|surge\w*|zoom\w*|skyrocket\w*)|biggest (single-day )?gain",
+     4, "market surge", "NIFTY50|BANKNIFTY", "supportive"),
+    (r"(circuit breaker|trading halt\w*|market halt\w*|(nse|bse) (glitch|outage|technical (issue|glitch)))", 8,
+     "trading halt or outage", "NIFTY50|BANKNIFTY", None),
+    (r"\b(fed|federal reserve|fomc|powell|warsh)\b.*\b(cut|hike|rates?)\b", 6, "US Fed", "NIFTY50|BANKNIFTY", None),
+    (r"(rbi governor|finance minister|prime minister|sebi chief)\W+(\w+\W+){0,3}(resign\w*|sacked|removed|steps down)", 7,
+     "top official exit", "NIFTY50|BANKNIFTY", None),
+    (r"\b(election results?|exit polls?|counting day)\b", 6, "election", "NIFTY50|BANKNIFTY", None),
+    (r"(crude|oil|brent)\W+(\w+\W+){0,3}(spike\w*|jump\w*|surge\w*|soar\w*)", 4, "oil spike", "NIFTY50", "adverse"),
+    (r"\b(default\w*|bankrupt\w*|insolven\w*)\b", 3, "credit stress", "BANKNIFTY", "adverse"),
     (r"penalty|cancels certificate of registration|directions under section 35a|co-operative bank|nbfc|supersession|"
      r"recovery certificate|release order|attachment|adjudication order|settlement order|in the matter of|prohibitory order", -4,
      "routine enforcement", "", None),
@@ -125,7 +144,8 @@ def heavyweights() -> dict:
         return {}
 
 
-RESULTS = re.compile(r"financial results|quarterly results|results for the quarter|audited results|unaudited|outcome of board meeting")
+RESULTS = re.compile(r"financial results|quarterly results|results for the quarter|audited results|unaudited|outcome of board meeting|"
+                     r"\bq[1-4] (results|earnings|profit|net profit)\b|net profit (rises|falls|jumps|drops|surges|slumps)")
 
 
 def score(title: str, default_affects: str) -> dict:

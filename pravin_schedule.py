@@ -42,6 +42,7 @@ JOBS = {
     "news": [(7, 45)] + [(h, m) for h in range(9, 16) for m in (0, 30) if (h, m) <= (15, 30)],
     "global": [(7, 50)],
     "login": [(8, 15)],
+    "events": [(8, 40)],
     "brief": [(8, 50)],
     "preopen": [(9, 9)],
     "live": [(9, 10)],
@@ -122,6 +123,8 @@ def run(job: str, provider: str, today: date | None = None, runner=None, notify=
         return "already logged in"
     if job == "news":
         return f"exit {runner(['pravin_news.py', 'fetch'])}"
+    if job == "events":
+        return f"exit {runner(['pravin_events.py', 'today'])}"
     if job == "global":
         return f"exit {runner(['pravin_global.py'])}"
     if job == "brief":

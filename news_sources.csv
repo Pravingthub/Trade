@@ -1,5 +1,5 @@
 id,enabled,url,publisher,default_affects
-# Official sources only. Add NSE feeds by copying the exact links from https://www.nseindia.com/rss-feed
+# Official sources first, then market news for sudden events (headlines only). Add NSE feeds by copying the exact links from https://www.nseindia.com/rss-feed
 rbi_press,1,https://rbi.org.in/pressreleases_rss.xml,Reserve Bank of India,BANKNIFTY|NIFTY50
 rbi_notifications,1,https://rbi.org.in/notifications_rss.xml,Reserve Bank of India,BANKNIFTY
 sebi,1,https://www.sebi.gov.in/sebirss.xml,SEBI,NIFTY50|BANKNIFTY
@@ -7,3 +7,7 @@ bse_notices,1,https://www.bseindia.com/data/xml/notices.xml,BSE,NIFTY50
 nse_announcements,0,,NSE (paste the Announcements feed URL from nseindia.com/rss-feed),NIFTY50
 nse_circulars,0,,NSE (paste the Circulars feed URL from nseindia.com/rss-feed),NIFTY50|BANKNIFTY
 nse_results,0,,NSE (paste the Financial Results feed URL from nseindia.com/rss-feed),NIFTY50|BANKNIFTY
+et_markets,1,https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms,Economic Times Markets,NIFTY50|BANKNIFTY
+moneycontrol_latest,1,https://www.moneycontrol.com/rss/latestnews.xml,Moneycontrol,NIFTY50|BANKNIFTY
+livemint_markets,1,https://www.livemint.com/rss/markets,Mint Markets,NIFTY50|BANKNIFTY
+bs_markets,1,https://www.business-standard.com/rss/markets-106.rss,Business Standard Markets,NIFTY50|BANKNIFTY
