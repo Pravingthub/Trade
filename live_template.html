@@ -210,7 +210,7 @@ function startTest() {
 }
 function testAction() {
   if (!TEST || !TEST_AT || Date.now() - Date.parse(TEST_AT) > 90000) return null;
-  const opt = (type, prem) => ({ symbol: `NIFTY25DEC25700${type}`, type, premium: prem, stop: +(prem * 0.68).toFixed(2),
+  const opt = (type, prem) => ({ symbol: `NIFTY26D0825700${type}`, type, premium: prem, stop: +(prem * 0.68).toFixed(2),
     target: +(prem * 1.63).toFixed(2), qty: 65, lots: 1, lot: 65, risk_rs: 1950, per_lot_risk: 1950, over_budget: true, estimated: true });
   const trade = (side, type) => ({ type: "trade", id: "test-" + side + TEST_AT, demo: false, unproven: true, side, setup: "TEST ALERT",
     at: TEST_AT, age_s: (Date.now() - Date.parse(TEST_AT)) / 1000,
