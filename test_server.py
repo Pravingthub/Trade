@@ -503,3 +503,21 @@ def test_the_straddle_card_reaches_desk_and_telegram(day):
     assert sent and sent[-1].startswith("🟠 PROMISING · PAPER: EXPIRY STRADDLE")
     a = e._action(datetime.now(IST), [])
     assert a["type"] == "notice" and a["style"] == "straddle"
+
+
+def test_each_live_idea_saves_what_the_desk_saw(day):
+    import json as _json
+
+    import pravin_trades as TR
+    e, _ = day
+    e.tg, e.events = None, []
+    e._news_pause = None
+    rec = _live_idea(e, "moment-setup", datetime(2026, 11, 30, 11, 0, tzinfo=IST))
+    ctx = _json.loads(TR.get(e.con, rec.id)["context"])
+    assert ctx["closes"] and ctx["entry"] == 25700.0 and ctx["vs_cpr"] in ("above CPR", "below CPR", "inside CPR")
+
+
+def test_health_reaches_the_desk(day):
+    e, _ = day
+    e.health = [{"name": "Zerodha login", "ok": False, "detail": "not logged in"}]
+    assert e.state()["health"][0]["ok"] is False

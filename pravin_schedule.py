@@ -52,6 +52,7 @@ JOBS = {
     "screen": [(18, 30)],
     "weekly": [(10, 0)],
     "condor": [(15, 20), (15, 40)],
+    "regimes": [(16, 5)],
 }
 
 
@@ -160,6 +161,8 @@ def run(job: str, provider: str, today: date | None = None, runner=None, notify=
         if needs_kite and not has_token:
             return "not run: no Kite login today"
         return f"exit {runner(['pravin_condor.py', 'run'])}" if needs_kite else "not run: needs Kite"
+    if job == "regimes":
+        return f"exit {runner(['pravin_premium.py', 'regimes', '--no-telegram'])}"
     if job == "review":
         return f"exit {runner(['pravin_notify.py', 'review'])}"
     raise ValueError(job)

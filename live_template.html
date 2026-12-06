@@ -136,7 +136,8 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
   <section class="card c12" id="ctxcard"><div class="ph"><h2 id="ctxh">Today · events · news · global</h2><span class="meta" id="ctxm"></span></div>
     <div class="pb ctx"><div><h3>📅 Events &amp; expiry</h3><div id="cev"></div></div>
       <div><h3>📰 News</h3><ul class="nlist" id="cnews"></ul></div>
-      <div><h3>🌍 Global overnight</h3><div id="cgl"></div></div></div></section>
+      <div><h3>🌍 Global overnight</h3><div id="cgl"></div></div></div>
+    <div class="pb" id="hrow" style="border-top:1px solid var(--line);padding-top:10px;font-size:13px" hidden></div></section>
   <div class="c6" id="tiles" style="display:contents"></div>
   <section class="card c8"><div class="ph"><h2 id="chh">Chart · 5-min</h2><span class="meta">updates every second · CPR band shaded</span></div><div class="pb" id="chart" style="padding:8px"></div></section>
   <section class="card c4"><div class="ph"><h2 id="nowh">Now</h2><span class="tag t-n" id="stance">—</span></div><div class="pb" id="now"></div></section>
@@ -181,7 +182,16 @@ function render() {
   action(); tiles(); chart(); now(); drivers(); feed(); of(); dv(); hist(); ctxPanel();
 }
 // ---------------------------------------------------------------- today: events, news, global
+function healthRow() {                               // System health: one dot per check, red ones first
+  const h = S.health || [];
+  $("hrow").hidden = !h.length;
+  if (!h.length) return;
+  const dot = x => x.ok === true ? "🟢" : x.ok === false ? "🔴" : "⚪";
+  const sorted = [...h].sort((a, b) => (a.ok === false ? 0 : 1) - (b.ok === false ? 0 : 1));
+  $("hrow").innerHTML = `<b>System health</b> · ` + sorted.map(x => `<span title="${esc(x.detail)}">${dot(x)} ${esc(x.name)}${x.ok === false ? `: <b>${esc(x.detail)}</b>` : ""}</span>`).join(" &nbsp; ");
+}
 function ctxPanel() {
+  healthRow();
   const c = S.context;
   $("ctxcard").hidden = !c || !c.day;
   if (!c || !c.day) return;

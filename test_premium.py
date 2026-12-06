@@ -122,3 +122,18 @@ def test_final_check_reports_years_eras_and_the_holdout(monkeypatch):
     assert set(v["years"]) >= {"2023", "2024", "2025", "2026"} and len(v["eras"]) == 3
     txt = PR.final_text({"NIFTY50": rep})
     assert txt.startswith("🔎 Expiry-day straddle") and "Holds up" in txt
+
+
+def test_market_type_report_splits_the_straddle(monkeypatch):
+    days = [_flat_day(date(2024, 1, 2) + timedelta(days=7 * k), expiry=date(2024, 1, 2) + timedelta(days=7 * k)) for k in range(10)]
+    idx = pd.to_datetime([d.day for d in days])
+    daily = pd.DataFrame({"open": [100.0, 101, 99, 100, 102, 100, 100, 98, 100, 100], "high": 103.0, "low": 97.0,
+                          "close": [101.0, 100, 100, 102, 100, 100, 99, 100, 100, 101]}, index=idx)
+    vix = {d.day - timedelta(days=1): {"close": 11.0 if k % 2 else 20.0} for k, d in enumerate(days)}
+    ev = lambda d: [{"name": "RBI", "impact": "high"}] if d == days[3].day else []
+    rep = PR.regimes_report(days, 65, vix, daily, ev, live=[{"day": "2024-03-12", "r": 0.4, "net_rs": 600, "vix": 12.0}])
+    assert rep["trades"] == 11 and rep["live"] == 1
+    sp = rep["splits"]
+    assert {r["group"] for r in sp["VIX the day before"]} >= {"calm (VIX < 13)", "nervous (VIX > 18)"}
+    assert sum(r["n"] for r in sp["Big scheduled event"]) == 11
+    assert "| Group | Days |" in PR.regimes_md(rep) and PR.regimes_text(rep).startswith("🧭")

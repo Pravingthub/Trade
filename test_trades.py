@@ -98,3 +98,30 @@ def test_taking_the_option_way_records_premium_pnl():
     s = TR.get(con, "o1")
     assert abs(s["my_net"] - ((150 - 121.5) * 65 - J.charges_for("option", 121.5 * 65, 150 * 65, at(9, 50).date()))) < 1e-6
     assert "sold at ₹150.00" in msg and s["my_r"] > 1
+
+
+def test_reasons_snapshots_and_the_breakdown(tmp_path):
+    from datetime import datetime as _dt
+
+    import pravin_journal as J
+    import pravin_trades as TR
+    from pravin_quant import IST as _IST
+    con = J.connect(tmp_path / "j.db")
+    ctx = {"closes": [25600, 25620, 25650, 25690, 25700], "vix": 12.1, "vs_cpr": "above CPR", "entry": 25700,
+           "stop": 25640, "target": 25820, "events": ["NIFTY weekly expiry"]}
+    for i, (h, status, r) in enumerate(((10, "took", 1.2), (10, "skipped", -1.0), (13, "took", -1.0))):
+        sid = f"s{i}"
+        TR.record(con, sid, _dt(2026, 12, 8, h, 5, tzinfo=_IST), {"instrument": "NIFTY50", "setup": "X", "side": "long",
+                                                                 "entry": 25700, "stop": 25640, "target": 25820,
+                                                                 "context": ctx}, "plan")
+        TR.decide(con, sid, "took" if status == "took" else "skip")
+        TR.set_outcome(con, sid, "target" if r > 0 else "stop", r, _dt(2026, 12, 8, 15, 0, tzinfo=_IST))
+    assert TR.set_reason(con, "s0", "Setup looked right").startswith("Saved") and TR.set_reason(con, "s1", "FOMO")
+    assert TR.set_reason(con, "s0", "whatever") == "Pick one of the listed reasons."
+    b = TR.breakdown(con)
+    took = next(x for x in b["by_choice"] if x["group"] == "You took it")
+    assert b["finished"] == 3 and took["n"] == 2 and took["avg_r"] == 0.1
+    assert [x["group"] for x in b["by_hour"]] == ["10:00-10:59", "13:00-13:59"]
+    assert b["by_vix"][0]["group"].startswith("calm") and {x["group"] for x in b["by_reason"]} == {"Setup looked right", "FOMO"}
+    page = TR.page_html(con)
+    assert "When do I trade best?" in page and "<polyline" in page and "VIX 12.1" in page and "Why?" in page

@@ -74,3 +74,18 @@ def test_the_desk_checks_often_only_while_it_matters():
     assert SD.active(Cal(), at(9, 20), st) and not SD.active(Cal(), at(10, 0), st)
     st["open"] = {"day": TUE.isoformat()}
     assert SD.active(Cal(), at(14, 0), st) and not SD.active(Cal(), at(15, 30), st)
+
+
+def test_decay_check_waits_then_judges():
+    base = {"avg_r": 0.18, "sd_r": 1.0, "worst_rs": -7909}
+    mk = lambda rs: {"closed": [{"r": r, "net_rs": r * 1500} for r in rs], "open": None, "skipped": []}
+    assert SD.decay(mk([0.5, -1.0]), base)["verdict"] == "early"
+    assert SD.decay(mk([0.3, 0.2, -0.5, 0.6, 0.1, 0.4]), base)["verdict"] == "ok"
+    assert SD.decay(mk([-1.0] * 12), base)["verdict"] == "warn"
+    assert SD.decay({"closed": [{"r": -3, "net_rs": -15000}], "open": None, "skipped": []}, base)["text"].startswith("⚠️ A live loss")
+
+
+def test_vix_is_kept_with_the_position(tmp_path):
+    st = {"open": None, "closed": [], "skipped": []}
+    SD.step(Kite(), at(9, 20), Cal(), [], st)
+    assert "vix" in st["open"]

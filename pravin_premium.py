@@ -374,6 +374,7 @@ def _sum(trades: list) -> dict:
     r = np.array([t.r_net for t in trades])
     net = np.array([t.net for t in trades])
     return {"trades": len(trades), "win_pct": round(float((net > 0).mean() * 100), 1), "avg_r": round(float(r.mean()), 3),
+            "sd_r": round(float(r.std(ddof=1)), 3) if len(r) > 1 else None,
             "net_rs": round(float(net.sum())), "avg_rs": round(float(net.mean())), "worst_rs": round(float(net.min())),
             "pf": round(float(net[net > 0].sum() / -net[net < 0].sum()), 2) if (net < 0).any() else None}
 
@@ -431,6 +432,88 @@ def final_text(reps: dict) -> str:
     return "\n".join(L)
 
 
+# ====================================================================== the straddle by market type (diagnostic only)
+def _bucket_gap(g):
+    return None if g is None else "flat open (< 0.3%)" if g < 0.3 else "gap 0.3-0.8%" if g <= 0.8 else "big gap (> 0.8%)"
+
+
+def regimes_report(days: list, qty: int, vix: dict | None, daily: pd.DataFrame | None, events_for=None,
+                   live: list | None = None) -> dict:
+    """Expiry-day straddle (+50% leg stops) split by VIX, opening gap, day type and event days.
+    A diagnostic to know when it struggles; NOT a filter to pick the best-looking slice."""
+    import pravin_trades as TR
+    vix_days = sorted(vix) if vix else []
+    dly = {}
+    if daily is not None and len(daily):
+        d2 = daily.copy()
+        d2.index = [pd.Timestamp(i).date() for i in d2.index]
+        prev = d2["close"].shift(1)
+        for dd, r, pc in zip(d2.index, d2.itertuples(), prev):
+            dly[dd] = {"open": r.open, "high": r.high, "low": r.low, "close": r.close, "prev_close": pc}
+
+    def describe(day):
+        v = None
+        if vix_days:
+            before = [x for x in vix_days if x < day]
+            v = vix[before[-1]]["close"] if before else None
+        x = dly.get(day) or {}
+        gap = abs(x["open"] / x["prev_close"] - 1) * 100 if x.get("prev_close") else None
+        rng = (x.get("high", 0) - x.get("low", 0)) if x else 0
+        kind = None if not x or rng <= 0 else ("trend day" if abs(x["close"] - x["open"]) / rng >= 0.6 else "range day")
+        ev = None
+        if events_for is not None:
+            names = [e["name"] for e in events_for(day) if e.get("impact") == "high"]
+            ev = "event day" if names else "no big event"
+        return {"vix": TR.vix_bucket(v), "gap": _bucket_gap(gap), "kind": kind, "event": ev}
+
+    rows = []
+    for d in days:
+        t = sell_pair(d, "EXPIRY-STRADDLE-LEG50", "NIFTY", "09:20", 0, "LEG50", qty)
+        if t is not None:
+            rows.append({"day": str(d.day), "r": t.r_net, "rs": t.net, "src": "backtest", **describe(d.day)})
+    for x in live or []:
+        dd = date.fromisoformat(x["day"])
+        dsc = describe(dd)
+        if x.get("vix"):
+            dsc["vix"] = TR.vix_bucket(x["vix"])
+        rows.append({"day": x["day"], "r": x["r"], "rs": x["net_rs"], "src": "live", **dsc})
+
+    def split(key):
+        g: dict = {}
+        for r in rows:
+            if r[key]:
+                g.setdefault(r[key], []).append(r)
+        return [{"group": k, "n": len(v), "avg_r": round(float(np.mean([y["r"] for y in v])), 3),
+                 "win_pct": round(100 * float(np.mean([y["rs"] > 0 for y in v])), 1),
+                 "avg_rs": round(float(np.mean([y["rs"] for y in v]))),
+                 "live_n": sum(y["src"] == "live" for y in v)} for k, v in sorted(g.items())]
+    return {"generated_at": datetime.now(IST).isoformat(timespec="seconds"), "trades": len(rows),
+            "live": sum(r["src"] == "live" for r in rows),
+            "splits": {"VIX the day before": split("vix"), "Opening gap": split("gap"),
+                       "Day type (known only after the day)": split("kind"), "Big scheduled event": split("event")}}
+
+
+def regimes_md(rep: dict) -> str:
+    L = ["# Expiry straddle by market type", "",
+         f"{rep['trades']} expiry days ({rep['live']} live paper). A diagnostic to know when it struggles, not a filter: "
+         "picking the best slice after the fact would just be fitting luck.", ""]
+    for title, rows in rep["splits"].items():
+        if not rows:
+            continue
+        L += [f"## {title}", "", "| Group | Days | Avg R | Profitable | ₹ per lot | Live days |", "| --- | --- | --- | --- | --- | --- |"]
+        L += [f"| {r['group']} | {r['n']} | {r['avg_r']:+.2f} | {r['win_pct']}% | ₹{r['avg_rs']:,} | {r['live_n']} |" for r in rows]
+        L.append("")
+    return "\n".join(L)
+
+
+def regimes_text(rep: dict) -> str:
+    L = [f"🧭 Expiry straddle by market type ({rep['trades']} days, {rep['live']} live). Diagnostic, not a filter."]
+    for title, rows in rep["splits"].items():
+        if rows:
+            L.append(title + ": " + " · ".join(f"{r['group']} {r['n']}d {r['avg_r']:+.2f}R" for r in rows))
+    return "\n".join(L)
+
+
 def summary_text(reps) -> str:
     out = ["🧾 Real-premium option test finished"]
     for iid, rep in reps.items():
@@ -456,13 +539,29 @@ def summary_text(reps) -> str:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["fetch", "test", "final"])
+    ap.add_argument("step", choices=["fetch", "test", "final", "regimes"])
     ap.add_argument("--no-telegram", action="store_true")
     a = ap.parse_args(argv)
     if a.step == "fetch":
         st = fetch()
         text = (f"📦 Option prices ready: {st['done']} expiries saved, {st['skipped']} already there, {st['failed']} failed. "
                 "Next: pravin_premium.py test")
+    elif a.step == "regimes":
+        import pravin_edges as E
+        import pravin_events as EV
+        import pravin_straddle as SD
+        from pravin_kite import LocalStore
+        from pravin_schedule import trading_calendar
+        store = LocalStore()
+        cal = trading_calendar()
+        days = [d for d in load_days("NIFTY") if d.day == d.expiry]
+        rep = regimes_report(days, int(store.meta().get("lot_sizes", {}).get("NIFTY50") or 65), E.load_vix(store) or None,
+                             store.load("NIFTY50", "day"), lambda d: EV.for_day(d, cal.is_session), SD.load()["closed"])
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / "regimes_NIFTY50.json").write_text(json.dumps(rep, indent=1, default=str))
+        (OUT / "regimes_NIFTY50.md").write_text(regimes_md(rep))
+        print(regimes_md(rep))
+        text = regimes_text(rep)
     elif a.step == "final":
         from pravin_kite import LocalStore
         lots = LocalStore().meta().get("lot_sizes", {})

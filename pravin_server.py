@@ -491,7 +491,7 @@ class Engine:
         if a.kind == "setup" and a.data and self.mode == "live" and not self.catching_up and self.con is not None:
             try:                                       # every exact suggestion is kept, with what happens next
                 import pravin_trades as TR
-                TR.record(self.con, aid, a.at, a.data, a.text)
+                TR.record(self.con, aid, a.at, {**a.data, "context": self._moment(w, a)}, a.text)
                 self.open_sugg[aid] = {**a.data, "id": aid}
             except Exception as e:
                 print("suggestion not recorded:", e)
@@ -549,6 +549,18 @@ class Engine:
                     "stop flip-flopping. No new bias until tomorrow; protective changes (stand aside, done) still apply.")
         return None
 
+    def _moment(self, w: Watcher, a: Alert) -> dict:
+        """What the desk saw when it made a suggestion: recent candles, VIX, CPR position, pauses, events."""
+        bars = list(w.builder.done[-36:]) + ([w.builder.cur] if w.builder.cur else [])
+        last = bars[-1]["close"] if bars else None
+        c = w.ctx.cpr
+        vs = None if last is None else ("above CPR" if last > c.top else "below CPR" if last < c.bottom else "inside CPR")
+        d = a.data or {}
+        return {"closes": [b["close"] for b in bars], "price": last, "vix": self.vix, "vs_cpr": vs,
+                "entry": d.get("entry"), "stop": d.get("stop"), "target": d.get("target"),
+                "paused": self._paused(a.at) if self.mode == "live" else None,
+                "events": [e["name"] for e in (getattr(self, "events", None) or [])]}
+
     def _chart(self, iid: str, derivs: dict) -> dict:
         w = self.watchers[iid]
         bars = list(w.builder.done[-75:]) + ([w.builder.cur] if w.builder.cur else [])
@@ -596,7 +608,8 @@ class Engine:
                     "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
                     "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
                     "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
-                    "derivs_simulated": bool(derivs.get("simulated")), "context": self._context()}
+                    "derivs_simulated": bool(derivs.get("simulated")), "context": self._context(),
+                    "health": getattr(self, "health", None)}
 
     CONTEXT_EVERY_S = 60
 
@@ -1009,6 +1022,8 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
                 msg = e.act(sid, action, fill)             # keeps the desk's buttons in step
             else:
                 msg = TR.decide(J.connect(), sid, action, fill=fill)
+        elif action == "reason":
+            msg = TR.set_reason(J.connect(), sid, form.get("reason", ""))
         elif action == "close":
             try:
                 msg = TR.close_mine(J.connect(), sid, float(form.get("exit", "").replace(",", "")), form.get("notes", ""))
@@ -1028,7 +1043,8 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         parts = []
         reports = (("lab", "the lab"), ("deep", "the deep search"), ("edges", "the known-edges test"),
                    ("flow", "the positioning test"), ("confluence", "the confluence test"),
-                   ("oi", "the intraday OI test"), ("premium", "the real-premium option test"))
+                   ("oi", "the intraday OI test"), ("premium", "the real-premium option test"),
+                   ("regimes", "the expiry straddle by market type"))
         for kind, label in reports:
             for iid in ("NIFTY50", "BANKNIFTY"):
                 f = LAB.RESULTS_DIR / f"{kind}_{iid}.md"
@@ -1266,6 +1282,9 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
     cal, done, tg = trading_calendar(), set(), NT.from_env()
     url = load_env().get("VRIDDHI_URL", "").rstrip("/")
     last_news = None
+    import pravin_health as H  # tells you when something quietly stops working
+    health = H.Health((lambda text, key: tg.notify(text, loud=True, key=key)) if tg else None)
+    health.started(datetime.now(IST), cal.is_session(datetime.now(IST).date()))
     S.clear_interrupted()                                # a restart mid-setup leaves "running" behind
     while True:
         now = datetime.now(IST)
@@ -1324,8 +1343,16 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
             last_news = now                            # sudden news: every 2 minutes during the session
             try:
                 cur.on_news(await asyncio.to_thread(_poll_news), datetime.now(timezone.utc))
+                health.note_news(True, now)
             except Exception as ex:
+                health.note_news(False, now)
                 print("news check failed:", ex)
+        try:
+            health.check(now, cal.is_session(now.date()), bool(live and load_token()), holder["engine"], market)
+            if holder["engine"] is not None:
+                holder["engine"].health = health.snapshot()
+        except Exception as ex:
+            print("health check failed:", ex)
         if live and not market and holder["engine"] is not None and holder["engine"].mode == "live" \
                 and now.time() >= time(15, 31):
             holder["engine"] = None

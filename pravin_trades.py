@@ -12,6 +12,7 @@ you took them), and how did your own trades go.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, time
 from html import escape
 
@@ -32,7 +33,9 @@ CREATE TABLE IF NOT EXISTS suggestions (
 # added later: the option way to take an index suggestion (kept in the same table)
 EXTRA = {"opt_symbol": "TEXT", "opt_strike": "REAL", "opt_type": "TEXT", "opt_expiry": "TEXT", "opt_premium": "REAL",
          "opt_stop": "REAL", "opt_target": "REAL", "opt_qty": "INTEGER", "opt_lot": "INTEGER", "opt_risk_rs": "REAL",
-         "opt_estimated": "INTEGER", "my_entry": "REAL"}
+         "opt_estimated": "INTEGER", "my_entry": "REAL",
+         "reason": "TEXT", "context": "TEXT"}          # your one-tap reason; the readings + candles at the moment
+REASONS = ["Setup looked right", "Gut feel", "FOMO", "Rule broken", "News", "Too late", "No capital / margin", "Not watching"]
 EXIT_TIME = time(15, 15)
 
 
@@ -68,6 +71,8 @@ def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "de
         (sid, source, at.isoformat(timespec="seconds"), at.date().isoformat(), data.get("instrument"), data.get("setup"),
          data.get("name") or data.get("setup"), int(bool(data.get("validated"))), data.get("side"), data.get("entry"),
          data.get("stop"), data.get("target"), data.get("qty"), data.get("kind", "future"), data.get("option"), text))
+    if cur.rowcount == 1 and data.get("context"):
+        con.execute("UPDATE suggestions SET context=? WHERE id=?", (json.dumps(data["context"], default=str), sid))
     o = data.get("option_plan")
     if cur.rowcount == 1 and o:
         con.execute("UPDATE suggestions SET opt_symbol=?, opt_strike=?, opt_type=?, opt_expiry=?, opt_premium=?, opt_stop=?, "
@@ -147,6 +152,88 @@ def decide(con, sid: str, action: str, policy=None, paper: bool = True, fill: fl
     return f"Logged as taken{f' (journal trade #{tid})' if tid else ''}. Add your exit when you close it."
 
 
+def set_reason(con, sid: str, reason: str) -> str:
+    """The one-tap why behind I took it / Skipped."""
+    if reason not in REASONS:
+        return "Pick one of the listed reasons."
+    if get(con, sid) is None:
+        return "Unknown suggestion."
+    con.execute("UPDATE suggestions SET reason=? WHERE id=?", (reason, sid))
+    con.commit()
+    return f"Saved: {reason}."
+
+
+def _ctx(r: dict) -> dict:
+    try:
+        return json.loads(r.get("context") or "{}")
+    except ValueError:
+        return {}
+
+
+def vix_bucket(v) -> str | None:
+    if v is None:
+        return None
+    return "calm (VIX < 13)" if v < 13 else "normal (VIX 13-18)" if v <= 18 else "nervous (VIX > 18)"
+
+
+def breakdown(con) -> dict:
+    """When do suggestions (and your choices) work best: by hour, by your reason, by VIX, took vs skipped."""
+    ensure(con)
+    rows = [dict(r) for r in con.execute("SELECT * FROM suggestions WHERE outcome != 'pending' AND outcome_r IS NOT NULL")]
+
+    def group(key):
+        g: dict = {}
+        for r in rows:
+            k = key(r)
+            if k:
+                g.setdefault(k, []).append(r["outcome_r"])
+        return [{"group": k, "n": len(v), "worked": round(100 * sum(x > 0 for x in v) / len(v)),
+                 "avg_r": round(sum(v) / len(v), 2)} for k, v in sorted(g.items())]
+    return {"finished": len(rows),
+            "by_choice": group(lambda r: {"took": "You took it", "skipped": "You skipped it"}.get(r["status"], "Not answered")),
+            "by_hour": group(lambda r: f"{datetime.fromisoformat(r['created_at']).hour:02d}:00-{datetime.fromisoformat(r['created_at']).hour:02d}:59"),
+            "by_reason": group(lambda r: r.get("reason")),
+            "by_vix": group(lambda r: vix_bucket(_ctx(r).get("vix"))),
+            "by_kind": group(lambda r: {"condor": "Paper condor", "straddle": "Expiry straddle"}.get(r["source"], "Setup ideas"))}
+
+
+def _spark(ctx: dict) -> str:
+    """A small chart of the candles at the moment of the suggestion, with its entry and stop."""
+    cl = [float(x) for x in (ctx.get("closes") or []) if x is not None]
+    if len(cl) < 3:
+        return ""
+    marks = [v for v in (ctx.get("entry"), ctx.get("stop"), ctx.get("target")) if v]
+    lo, hi = min(cl + marks), max(cl + marks)
+    span = (hi - lo) or 1
+    W, H = 300, 70
+    y = lambda v: round(H - 6 - (v - lo) / span * (H - 12), 1)
+    pts = " ".join(f"{round(i * (W - 8) / (len(cl) - 1) + 4, 1)},{y(v)}" for i, v in enumerate(cl))
+    lines = ""
+    for v, colour in ((ctx.get("entry"), "#9ab"), (ctx.get("stop"), "#f0625a"), (ctx.get("target"), "#35c47c")):
+        if v:
+            lines += f"<line x1='0' x2='{W}' y1='{y(v)}' y2='{y(v)}' stroke='{colour}' stroke-dasharray='4 3'/>"
+    return (f"<svg viewBox='0 0 {W} {H}' width='100%' height='{H}' style='max-width:{W}px;background:#0e1116;border-radius:6px'>"
+            f"{lines}<polyline points='{pts}' fill='none' stroke='#e6e6e6' stroke-width='1.5'/></svg>")
+
+
+def _breakdown_html(b: dict) -> str:
+    if not b["finished"]:
+        return ("<div class='card muted'><b>When do I trade best?</b><br>Appears once suggestions have finished: by your "
+                "choice, hour, reason and VIX level. Most useful after 4-6 weeks of marked ideas.</div>")
+    parts = []
+    for key, title in (("by_choice", "Took vs skipped: is your judgement adding value?"), ("by_kind", "By kind"),
+                       ("by_hour", "By hour"), ("by_reason", "By your reason"), ("by_vix", "By VIX at the moment")):
+        rows = b[key]
+        if not rows:
+            continue
+        body = "".join(f"<tr><td>{escape(r['group'])}</td><td>{r['n']}</td><td>{r['worked']}%</td><td>{r['avg_r']:+.2f}R</td></tr>"
+                       for r in rows)
+        parts.append(f"<div class='muted' style='margin-top:8px'>{title}</div><table><tr><th></th><th>n</th><th>worked</th>"
+                     f"<th>avg</th></tr>{body}</table>")
+    return (f"<div class='card'><b>When do I trade best?</b> <span class='muted'>({b['finished']} finished; small numbers "
+            "are mostly luck)</span>" + "".join(parts) + "</div>")
+
+
 def close_mine(con, sid: str, exit_price: float, notes: str = "") -> str:
     """Your own exit for a suggestion you took: real P&L after charges."""
     import pravin_journal as J
@@ -205,7 +292,9 @@ def page_html(con, message: str = "") -> str:
            "button{padding:9px 14px;font-size:15px;border-radius:8px;border:1px solid #2a2f38;background:#21262d;color:#e6e6e6}"
            "button.go{background:#1f6f43;border-color:#2ea043}input{padding:8px;font-size:15px;width:9em;background:#0e1116;"
            "color:#e6e6e6;border:1px solid #2a2f38;border-radius:6px}pre{white-space:pre-wrap;font-family:inherit;margin:6px 0}"
-           ".tag{font-size:11px;padding:2px 6px;border-radius:4px;background:#2a2f38;margin-left:6px}")
+           ".tag{font-size:11px;padding:2px 6px;border-radius:4px;background:#2a2f38;margin-left:6px}"
+           "table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:4px 6px;border-bottom:1px solid #2a2f38;"
+           "text-align:left}select{padding:8px;font-size:15px;background:#0e1116;color:#e6e6e6;border:1px solid #2a2f38;border-radius:6px}")
     head = (f"<div class='card'><b>So far</b><br>"
             f"<span class='k'>Suggestions: <b>{st['suggested']}</b></span><span class='k'>You took: <b>{st['took']}</b>, "
             f"skipped: <b>{st['skipped']}</b></span><br>"
@@ -236,8 +325,21 @@ def page_html(con, message: str = "") -> str:
                                      if r["my_net"] is not None else " Waiting for your exit.")
         elif r["status"] == "skipped":
             mine = "You skipped it."
+        if r["status"] in ("took", "skipped"):
+            opts = "".join(f"<option{' selected' if r.get('reason') == x else ''}>{escape(x)}</option>" for x in REASONS)
+            act += (f"<form method='post' action='/api/trades/{r['id']}/reason' style='margin-top:6px'>"
+                    f"<span class='muted'>Why?</span> <select name='reason'><option value=''>choose</option>{opts}</select> "
+                    f"<button>Save</button></form>")
+        ctx = _ctx(r)
+        spark = _spark(ctx)
+        seen = " · ".join(x for x in (f"VIX {ctx['vix']:.1f}" if ctx.get("vix") else "",
+                                      f"{ctx['vs_cpr']}" if ctx.get("vs_cpr") else "",
+                                      "paused: " + ctx["paused"] if ctx.get("paused") else "",
+                                      "events: " + ", ".join(ctx["events"]) if ctx.get("events") else "") if x)
         cards.append(f"<div class='card'><b>{escape(r['setup_name'] or r['setup'] or '')}</b><span class='tag'>{tag}</span>"
-                     f"<div class='muted'>{when} · {escape(r['instrument'] or '')}</div><pre>{plan}</pre>"
+                     f"<div class='muted'>{when} · {escape(r['instrument'] or '')}</div>{spark}"
+                     + (f"<div class='muted'>At that moment: {escape(seen)}</div>" if seen else "")
+                     + f"<pre>{plan}</pre>"
                      f"<div>Market: {out}</div><div>{mine}</div>{act}</div>")
     empty = ("<div class='card muted'>No trade suggestions yet. Vriddhi only suggests exact trades for rules that passed "
              "the lab, and the paper condors (the first opens Wednesday 9 Dec at 15:20). They appear here, and on "
@@ -245,7 +347,7 @@ def page_html(con, message: str = "") -> str:
     msg = f"<div class='card'>{escape(message)}</div>" if message else ""
     return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='theme-color' content='#0e1116'>"
             f"<title>Vriddhi trades</title><style>{css}</style><p><a href='/'>← Live desk</a></p><h2>Trade suggestions</h2>"
-            + msg + head + empty + "".join(cards))
+            + msg + head + _breakdown_html(breakdown(con)) + empty + "".join(cards))
 
 
 def trade_text(tag: str, plan: dict, data: dict, details: str = "", valid_min: int = 20) -> str:

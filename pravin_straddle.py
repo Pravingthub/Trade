@@ -28,6 +28,42 @@ R_SHARE = 0.30
 PAST = "past record: +0.18R an expiry (~₹558 a lot after costs), worst day −₹7,909 a lot"
 
 
+BASE = {"avg_r": 0.18, "sd_r": 1.0, "worst_rs": -7909}  # the backtest; replaced by results/final_NIFTY50.json when present
+FIRST_CHECK = 6
+
+
+def baseline() -> dict:
+    try:
+        rep = json.loads((B.RESULTS_DIR / "final_NIFTY50.json").read_text())
+        v = next(x for x in rep["variants"] if x["id"] == "EXPIRY-STRADDLE-LEG50")["all"]
+        return {"avg_r": v["avg_r"], "sd_r": v.get("sd_r") or BASE["sd_r"], "worst_rs": v.get("worst_rs", BASE["worst_rs"])}
+    except Exception:
+        return dict(BASE)
+
+
+def decay(st: dict, base: dict | None = None) -> dict:
+    """Is the live paper straddle doing as well as its backtest? Tolerant while there are few expiries."""
+    base = base or baseline()
+    done = st["closed"]
+    n = len(done)
+    worst = min((x["net_rs"] for x in done), default=0)
+    if worst < 1.5 * base["worst_rs"]:
+        return {"n": n, "verdict": "warn", "text": f"⚠️ A live loss of ₹{abs(worst):,.0f} is beyond 1.5x the backtest's worst "
+                                                    f"day (₹{abs(base['worst_rs']):,.0f}). Check what happened before the next expiry."}
+    if n < FIRST_CHECK:
+        return {"n": n, "verdict": "early", "text": f"Live vs backtest: {n} expiry day(s) so far; the first fair check is after {FIRST_CHECK}."}
+    live = sum(x["r"] for x in done) / n
+    z = (live - base["avg_r"]) / (base["sd_r"] / n ** 0.5)
+    if z < -2:
+        v, t = "warn", (f"⚠️ BELOW BACKTEST: live {live:+.2f}R an expiry over {n} vs {base['avg_r']:+.2f}R tested. That is worse "
+                        "than bad luck usually explains. Consider pausing it until it is re-checked.")
+    elif z < -1.3:
+        v, t = "watch", f"👀 WATCH: live {live:+.2f}R an expiry over {n} vs {base['avg_r']:+.2f}R tested. Running below, not yet alarming."
+    else:
+        v, t = "ok", f"✅ ON TRACK: live {live:+.2f}R an expiry over {n} vs {base['avg_r']:+.2f}R tested."
+    return {"n": n, "verdict": v, "live_avg_r": round(live, 3), "z": round(z, 2), "text": t}
+
+
 def load(path: Path = STATE) -> dict:
     try:
         return json.loads(path.read_text())
@@ -83,7 +119,9 @@ def open_position(kite, now: datetime, st: dict, events: list[dict], con=None) -
         return [("cancel", "⏭ EXPIRY STRADDLE SKIPPED TODAY",
                  f"{big['name']} falls inside market hours; on such days stops get blown through. No paper trade today.")]
     chain, lot = chain_today(kite, now.date())
-    spot = float(kite.quote(["NSE:NIFTY 50"])["NSE:NIFTY 50"]["last_price"])
+    qx = kite.quote(["NSE:NIFTY 50", "NSE:INDIA VIX"])
+    spot = float(qx["NSE:NIFTY 50"]["last_price"])
+    vix = float((qx.get("NSE:INDIA VIX") or {}).get("last_price") or 0) or None
     atm = round(spot / STEP) * STEP
     legs = []
     for typ in ("CE", "PE"):
@@ -99,7 +137,7 @@ def open_position(kite, now: datetime, st: dict, events: list[dict], con=None) -
             st["skipped"].append({"day": today, "why": f"{_leg_name(x)} has no usable price"})
             return [("cancel", "⏭ EXPIRY STRADDLE SKIPPED TODAY", f"{_leg_name(x)} has no usable price right now.")]
         x.update(sold=bid, ref=lp, stop=round(lp * (1 + STOP_UP), 2), closed=None, bought=None, reason=None)
-    pos = {"day": today, "opened": now.isoformat(timespec="seconds"), "spot": spot, "lot": lot or 65, "legs": legs,
+    pos = {"day": today, "opened": now.isoformat(timespec="seconds"), "spot": spot, "vix": vix, "lot": lot or 65, "legs": legs,
            "sid": f"straddle-{today}"}
     st["open"] = pos
     why = (" · ".join(f"SELL {_leg_name(x)} at ₹{x['sold']:,.2f} (stop: buy back at ₹{x['stop']:,.2f})" for x in legs)
@@ -161,7 +199,7 @@ def _settle(pos: dict, now: datetime, st: dict, con, at_time: bool) -> tuple:
     head = "⏰ 15:15: BUY BACK THE STRADDLE NOW" if at_time else "📒 EXPIRY STRADDLE CLOSED"
     return ("profit" if net > 0 else "exit", head,
             f"{legs} · result {'+' if net >= 0 else '−'}₹{abs(net):,.0f} a lot after charges ({r:+.2f}R) · "
-            f"so far {len(done)} expiry day(s): {wins} won, total ₹{tot:,.0f} a lot")
+            f"so far {len(done)} expiry day(s): {wins} won, total ₹{tot:,.0f} a lot · {decay(st)['text']}")
 
 
 def step(kite, now: datetime, cal, events: list[dict], st: dict, con=None) -> list[tuple]:
@@ -190,6 +228,7 @@ def status_text(st: dict) -> str:
     L = [f"📒 Expiry straddle (paper): {len(done)} expiry day(s), {wins} won, total ₹{tot:,.0f} a lot"]
     for x in done[-10:]:
         L.append(f"  {x['day']}: {'+' if x['net_rs'] >= 0 else '−'}₹{abs(x['net_rs']):,.0f} ({x['r']:+.2f}R)")
+    L.append("  " + decay(st)["text"])
     if st.get("open"):
         L.append(f"  open today: {', '.join(_leg_name(x) for x in st['open']['legs'])}")
     for s in st["skipped"][-5:]:
