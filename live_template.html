@@ -193,8 +193,9 @@ function ctxPanel() {
   const g = c.global;
   if (!g || !g.items.length) { $("cgl").innerHTML = '<p class="empty">No global data yet. It is fetched at 7:50 AM on trading days (needs FRED_API_KEY in the server\'s .env).</p>'; return; }
   const tone = { "risk-on": "🟢 risk-on (supportive)", "risk-off": "🔴 risk-off (adverse)", shock: "🚨 SHOCK", mixed: "⚪ mixed" }[g.tone] || g.tone;
-  $("cgl").innerHTML = `<div style="margin-bottom:8px"><b>${esc(tone)}</b> <span class="s">as of ${esc(g.as_of)}</span>${g.shocks.length ? `<div class="bear">${esc(g.shocks.join(" · "))}</div>` : ""}</div>
-    <div class="gl">${g.items.map(i => `<div>${esc(i.name)}${i.stale ? ' <span class="s">(old)</span>' : ""}</div>
+  const dd = x => x ? new Date(x + "T12:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) : "";
+  $("cgl").innerHTML = `<div style="margin-bottom:8px"><b>${esc(tone)}</b> <span class="s">· each market's last close (markets are shut on weekends)</span>${g.shocks.length ? `<div class="bear">${esc(g.shocks.join(" · "))}</div>` : ""}</div>
+    <div class="gl">${g.items.map(i => `<div>${esc(i.name)} <span class="s">${esc(dd(i.date))}${i.stale ? " · old" : ""}</span></div>
       <div class="num ${i.effect === "supportive" ? "bull" : i.effect === "adverse" ? "bear" : ""}">${i.change >= 0 ? "+" : ""}${Number(i.change).toFixed(2)}${i.unit === "pts" ? " pts" : "%"}</div>`).join("")}</div>`;
 }
 

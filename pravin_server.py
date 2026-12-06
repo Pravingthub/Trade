@@ -1217,7 +1217,7 @@ def context_panel(now: datetime, news_db: Path | None = None, events_path: Path 
     return {"day": day.isoformat(), "events": events, "news": news[:12],
             "calendar": {"checked": cal.get("checked"), "detail": cal.get("detail")},
             "global": {"tone": gl.get("tone"), "as_of": gl.get("as_of"), "shocks": gl.get("shocks", []),
-                       "items": [{k: i.get(k) for k in ("name", "value", "change", "unit", "effect", "stale")}
+                       "items": [{k: i.get(k) for k in ("name", "value", "change", "unit", "effect", "stale", "date")}
                                  for i in gl.get("items", [])]} if gl else None}
 
 

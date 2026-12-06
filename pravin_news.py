@@ -194,7 +194,8 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     cols = {r["name"] for r in con.execute("PRAGMA table_info(news)")}
     if "bias" not in cols:                                   # databases created before the bias column existed
         con.execute("ALTER TABLE news ADD COLUMN bias TEXT")
-    for r in con.execute("SELECT id, title, affects FROM news WHERE bias IS NULL").fetchall():
+    week = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    for r in con.execute("SELECT id, title, affects FROM news WHERE bias IS NULL OR ingested_utc >= ?", (week,)).fetchall():
         sc = score(r["title"], r["affects"] or "")
         con.execute("UPDATE news SET bias=?, impact=?, score=?, reasons=? WHERE id=?",
                     (sc["bias"], sc["impact"], sc["score"], sc["reasons"], r["id"]))
