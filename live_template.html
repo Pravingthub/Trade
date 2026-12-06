@@ -12,6 +12,7 @@
 <meta name="apple-mobile-web-app-title" content="Vriddhi">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="/icon-192.png">
+<script>try { const t = localStorage.getItem("vr-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <style>
 :root{--bg:#0d1015;--panel:#141922;--panel2:#1a2029;--line:#252d39;--ink:#e7eaee;--muted:#9aa4b2;--dim:#6b7584;
   --bull:#35c47c;--bull-t:#123826;--bear:#f0625a;--bear-t:#3b1615;--warn:#e8a33a;--warn-t:#3a2a10;--cpr:#5b8def;--cpr-t:#16233f;
@@ -19,6 +20,9 @@
 @media (prefers-color-scheme: light){:root:not([data-theme="dark"]){--bg:#f4f5f7;--panel:#fff;--panel2:#f7f8fa;--line:#e2e5ea;--ink:#16191d;
   --muted:#5b6470;--dim:#8a93a0;--bull:#16834f;--bull-t:#e3f4ea;--bear:#c8352c;--bear-t:#fbe6e4;--warn:#a96a06;--warn-t:#fbf0dc;
   --cpr:#2f62c9;--cpr-t:#e5edfb;color-scheme:light}}
+:root[data-theme="light"]{--bg:#f4f5f7;--panel:#fff;--panel2:#f7f8fa;--line:#e2e5ea;--ink:#16191d;
+  --muted:#5b6470;--dim:#8a93a0;--bull:#16834f;--bull-t:#e3f4ea;--bear:#c8352c;--bear-t:#fbe6e4;--warn:#a96a06;--warn-t:#fbf0dc;
+  --cpr:#2f62c9;--cpr-t:#e5edfb;color-scheme:light}
 *{box-sizing:border-box}[hidden]{display:none!important}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
 .num{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
@@ -124,7 +128,7 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
   <span class="meta num" id="clock"></span>
   <span class="meta" id="phase"></span>
   <span class="ctl" id="ctl"></span>
-  <nav class="meta navl"><a href="/trades"><b>Trades</b></a> · <a href="/kite/login">Zerodha login</a> · <a href="/setup">Setup</a> · <a href="/lab">Lab</a> · <a href="/summary">Summary</a></nav>
+  <nav class="meta navl"><a href="/trades"><b>Trades</b></a> · <a href="/kite/login">Zerodha login</a> · <a href="/setup">Setup</a> · <a href="/lab">Lab</a> · <a href="/summary">Summary</a> · <a href="#" id="themebtn" onclick="cycleTheme();return false">🌓 Auto</a></nav>
 </header>
 <main>
   <section class="card c12 act" id="action"></section>
@@ -200,6 +204,16 @@ function ctxPanel() {
       <div class="num ${i.effect === "supportive" ? "bull" : i.effect === "adverse" ? "bear" : ""}">${i.change >= 0 ? "+" : ""}${Number(i.change).toFixed(2)}${i.unit === "pts" ? " pts" : "%"}</div>`).join("")}</div>`;
 }
 
+// ---------------------------------------------------------------- theme: Auto (follows the device) → Dark → Light
+function themeLabel() { const t = document.documentElement.dataset.theme; $("themebtn").textContent = t === "dark" ? "🌙 Dark" : t === "light" ? "☀️ Light" : "🌓 Auto"; }
+function cycleTheme() {
+  const cur = document.documentElement.dataset.theme || "", next = cur === "" ? "dark" : cur === "dark" ? "light" : "";
+  if (next) document.documentElement.dataset.theme = next; else delete document.documentElement.dataset.theme;
+  try { next ? localStorage.setItem("vr-theme", next) : localStorage.removeItem("vr-theme"); } catch (e) {}
+  themeLabel(); if (S) render();
+}
+document.addEventListener("DOMContentLoaded", themeLabel);
+
 // ---------------------------------------------------------------- test mode: /?test=buy|sell|reversal|target|closing
 // Like the real day: one tap when you open the desk, then the alert arrives later on its own, with the siren.
 const TEST = new URLSearchParams(location.search).get("test");
@@ -220,7 +234,10 @@ function testAction() {
   return { buy: trade("long", "CE"), sell: trade("short", "PE"),
     reversal: note("cancel", "❌ DON'T TAKE IT: NIFTY 25,700 CE (TEST)", "NIFTY reversed to 25,668, more than halfway to the stop 25,640. The setup failed: skip it."),
     target: note("profit", "🎯 TARGET HIT: SELL NOW: NIFTY 25,700 CE (TEST)", "NIFTY at 25,820: the index reached the target. Book the profit."),
-    closing: note("exit", "⏰ MARKET CLOSING: EXIT BY 15:15 (TEST)", "5 minutes left. Close any open intraday option positions now.") }[TEST] || null;
+    closing: note("exit", "⏰ MARKET CLOSING: EXIT BY 15:15 (TEST)", "5 minutes left. Close any open intraday option positions now."),
+    straddle: note("straddle", "🟠 PROMISING · PAPER: EXPIRY STRADDLE (TEST)", "SELL NIFTY 25,700 CE at ₹47.90 (stop: buy back at ₹72.00) · SELL NIFTY 25,700 PE at ₹44.90 (stop: buy back at ₹67.50) · buy back whatever is left by 15:15 · 1 lot = 65 each · past record: +0.18R an expiry (~₹558 a lot after costs), worst day −₹7,909 a lot"),
+    straddlestop: note("exit", "🛑 CALL STOP HIT: BUY BACK NIFTY 25,700 CE NOW (TEST)", "NIFTY 25,700 CE at ₹73.00 (sold at ₹47.90): ₹-1,638 on this leg a lot. Keep the PE: its stop is ₹67.50."),
+    straddleend: note("profit", "⏰ 15:15: BUY BACK THE STRADDLE NOW (TEST)", "NIFTY 25,700 CE sold ₹47.90, bought back ₹73.10 (stop) · NIFTY 25,700 PE sold ₹44.90, bought back ₹5.10 · result +₹904 a lot after charges (+0.31R) · so far 1 expiry day(s): 1 won, total ₹904 a lot") }[TEST] || null;
 }
 if (TEST) setTimeout(() => { if (!S) { S = { mode: "idle", instruments: [], alerts: [] }; try { action(); } catch (e) {} } }, 1500);
 
