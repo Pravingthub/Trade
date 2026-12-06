@@ -79,6 +79,12 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .act .btns button,.act .btns a{font-size:15px;padding:11px 16px;border-radius:8px}
 button.go{background:var(--bull);border-color:var(--bull);color:#06140c;font-weight:700}
 button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
+.gate{position:fixed;inset:0;z-index:80;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+.gate[hidden]{display:none!important}
+.gbox{text-align:center;max-width:420px}
+.gt{font-size:28px;font-weight:800;letter-spacing:.18em;margin-bottom:28px}
+.gbtn{font-size:22px;font-weight:700;padding:22px 30px;border-radius:14px;border:0;background:var(--bull);color:#fff;width:100%}
+.gs{margin-top:16px;color:var(--dim);font-size:15px;line-height:1.5}
 .overlay{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.72);display:flex;align-items:flex-start;justify-content:center;padding:max(16px,env(safe-area-inset-top)) 12px 16px;overflow:auto}
 .overlay .card{max-width:720px;width:100%;margin-top:24px;animation:pop .25s ease-out}
 @keyframes pop{from{transform:scale(.96);opacity:0}to{transform:none;opacity:1}}
@@ -123,7 +129,12 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
   <section class="card c4"><div class="ph"><h2>Stance today</h2><span class="meta" id="guard"></span></div><div class="pb"><ul class="hist" id="hist" style="padding-left:18px;margin:0"></ul></div></section>
 </main>
 <div class="overlay" id="pop" hidden></div>
-<div class="chip" id="sound" onclick="unlock()">🔔 Tap once to allow trade sounds</div>
+<div class="chip" id="sound" hidden></div>
+<div class="gate" id="gate" onclick="openDesk()"><div class="gbox">
+  <div class="gt">VRIDDHI</div>
+  <button class="gbtn">🔔 Tap to open the desk</button>
+  <div class="gs">This switches on the trade alarm (siren + vibration) for today. You'll hear a short beep to confirm.</div>
+</div></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -157,15 +168,9 @@ function render() {
 const TEST = new URLSearchParams(location.search).get("test");
 let TEST_AT = null;
 function startTest() {
-  unlock();
-  const c = $("teststart"); if (c) c.textContent = "⏳ Alert coming in 5 seconds: don't touch the screen…";
-  setTimeout(() => { TEST_AT = new Date().toISOString(); if (c) c.remove(); if (S) action(); }, 5000);
+  toast("TEST: an alert arrives in 5 seconds. Don't touch the screen.");
+  setTimeout(() => { TEST_AT = new Date().toISOString(); if (S) action(); }, 5000);
 }
-if (TEST) document.addEventListener("DOMContentLoaded", () => {
-  const c = document.createElement("div"); c.id = "teststart"; c.className = "chip"; c.style.bottom = "120px";
-  c.style.fontSize = "16px"; c.textContent = "▶ TEST: tap here, as you would when opening the desk in the morning";
-  c.onclick = startTest; document.body.appendChild(c);
-});
 function testAction() {
   if (!TEST || !TEST_AT || Date.now() - Date.parse(TEST_AT) > 90000) return null;
   const opt = (type, prem) => ({ symbol: `NIFTY25DEC25700${type}`, type, premium: prem, stop: +(prem * 0.68).toFixed(2),
@@ -192,9 +197,19 @@ function unlock() {
 }
 // Phones allow sound only after a tap on the page; any tap anywhere counts, so after the first
 // time the reminder stays hidden: the next tap anywhere (a link, a card, the chart) switches sound on.
-for (const ev of ["pointerup", "touchend", "keydown"])
-  document.addEventListener(ev, () => { if (!audio) unlock(); }, { once: true, passive: true });
-try { if (localStorage.getItem("vr-sound")) $("sound").hidden = true; } catch (e) {}
+// The desk opens only through one tap, because browsers allow sound only after a tap on the page.
+// That tap switches the alarm on for as long as the page stays open, and a short beep confirms it.
+function openDesk() {
+  unlock();
+  setTimeout(ding, 80);
+  $("gate").hidden = true;
+  if (TEST) startTest();
+}
+document.addEventListener("visibilitychange", () => {  // the phone slept and silenced the page: ask for the tap again
+  if (document.visibilityState !== "visible" || !audio || audio.state === "running") return;
+  audio.resume().catch(() => {});
+  setTimeout(() => { if (audio.state !== "running") $("gate").hidden = false; }, 400);
+});
 function ding() {
   try {
     if (!audio) return;
