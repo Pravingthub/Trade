@@ -590,7 +590,24 @@ class Engine:
                     "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
                     "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
                     "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
-                    "derivs_simulated": bool(derivs.get("simulated"))}
+                    "derivs_simulated": bool(derivs.get("simulated")), "context": self._context()}
+
+    CONTEXT_EVERY_S = 60
+
+    def _context(self) -> dict:
+        """The 'today' panel: scheduled events, recent headlines and the overnight global picture (cached a minute)."""
+        cached = getattr(self, "_ctx_cache", None)
+        real_now = datetime.now(IST)
+        if cached and (real_now - cached[0]).total_seconds() < self.CONTEXT_EVERY_S:
+            return cached[1]
+        ctx = {"day": None, "events": [], "calendar": None, "news": [], "global": None}
+        if self.mode in ("live", "review", "idle"):           # the demo replay has no real calendar or news
+            try:
+                ctx.update(context_panel(real_now))
+            except Exception as e:
+                print("context panel failed:", e)
+        self._ctx_cache = (real_now, ctx)
+        return ctx
 
 
 # ==================================================================== builders
@@ -1156,6 +1173,52 @@ def live_ready(setup_mod, store=None) -> bool:
         return all(len(store.load(iid, "day")) >= 2 for iid in DEFAULT_INSTRUMENTS)
     except Exception:
         return False
+
+
+def context_panel(now: datetime, news_db: Path | None = None, events_path: Path | None = None,
+                  global_path: Path | None = None, is_session=None) -> dict:
+    """Events for today (or the next session when the market is shut), the last 6 hours of
+    medium/high-impact headlines, and the overnight global markets summary."""
+    import pravin_brief as PB
+    import pravin_events as EV
+    import pravin_global as G
+    import pravin_news as N
+    if is_session is None:
+        from pravin_schedule import trading_calendar
+        is_session = trading_calendar().is_session
+    day = now.date()
+    if not is_session(day) or now.time() >= time(15, 30):
+        day += timedelta(days=1)
+        while not is_session(day):
+            day += timedelta(days=1)
+    ep = events_path or EV.EVENTS
+    events = [{"line": EV.line(e), "impact": e["impact"], "note": e.get("note", ""),
+               "pause": [e["pause"][0].strftime("%H:%M"), e["pause"][1].strftime("%H:%M")] if e.get("pause") else None}
+              for e in EV.for_day(day, is_session, ep)]
+    cal = PB.calendar_status(ep, now.date())
+    news = []
+    db = news_db or N.DB_PATH
+    if db.exists():
+        con = N.connect(db)
+        try:
+            for r in N.latest(con, hours=6, min_impact="medium", now=now)[:40]:
+                t = r.get("published_utc") or r.get("ingested_utc")
+                try:
+                    at = datetime.fromisoformat(t).astimezone(IST).strftime("%H:%M")
+                except (TypeError, ValueError):
+                    at = ""
+                news.append({"title": r["title"], "publisher": r["publisher"], "link": r.get("link"), "at": at,
+                             "impact": r["impact"], "bias": r.get("bias"), "reasons": r.get("reasons"),
+                             "results": "results" in (r.get("reasons") or "")})
+        finally:
+            con.close()
+        news.sort(key=lambda x: x["at"], reverse=True)
+    gl = G.load(global_path) if global_path else G.load()
+    return {"day": day.isoformat(), "events": events, "news": news[:12],
+            "calendar": {"checked": cal.get("checked"), "detail": cal.get("detail")},
+            "global": {"tone": gl.get("tone"), "as_of": gl.get("as_of"), "shocks": gl.get("shocks", []),
+                       "items": [{k: i.get(k) for k in ("name", "value", "change", "unit", "effect", "stale")}
+                                 for i in gl.get("items", [])]} if gl else None}
 
 
 def _poll_news() -> list[dict]:

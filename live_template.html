@@ -70,6 +70,14 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 @media (prefers-reduced-motion:reduce){.flash-g,.flash-r{animation-duration:1.6s}}
 .act.notice.news{border-color:var(--warn);background:linear-gradient(180deg,var(--warn-t),var(--panel) 70%)}
 .act.notice.profit{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
+.ctx{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.ctx h3{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);margin:0 0 8px}
+.ctx .ev{padding:6px 0;border-bottom:1px solid var(--line)}.ctx .ev:last-child{border-bottom:0}
+.ctx .ev .n{font-size:12px;color:var(--dim);margin-top:2px}
+.nlist{list-style:none;margin:0;padding:0;max-height:300px;overflow:auto}
+.nlist li{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px;line-height:1.35}
+.nlist li .m{font-size:11px;color:var(--dim)}.nlist a{color:inherit;text-decoration:none}
+.gl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:14px}.gl .s{color:var(--dim)}
 .act .big{font-size:26px;font-weight:700;letter-spacing:.01em;line-height:1.2}
 .act .lbl{font-size:12px;font-weight:800;letter-spacing:.12em;color:var(--bull)}
 .act .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:12px 0}
@@ -120,6 +128,10 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
 <main>
   <section class="card c12 act" id="action"></section>
   <section class="card c12" id="banner" hidden></section>
+  <section class="card c12" id="ctxcard"><div class="ph"><h2 id="ctxh">Today · events · news · global</h2><span class="meta" id="ctxm"></span></div>
+    <div class="pb ctx"><div><h3>📅 Events &amp; expiry</h3><div id="cev"></div></div>
+      <div><h3>📰 News</h3><ul class="nlist" id="cnews"></ul></div>
+      <div><h3>🌍 Global overnight</h3><div id="cgl"></div></div></div></section>
   <div class="c6" id="tiles" style="display:contents"></div>
   <section class="card c8"><div class="ph"><h2 id="chh">Chart · 5-min</h2><span class="meta">updates every second · CPR band shaded</span></div><div class="pb" id="chart" style="padding:8px"></div></section>
   <section class="card c4"><div class="ph"><h2 id="nowh">Now</h2><span class="tag t-n" id="stance">—</span></div><div class="pb" id="now"></div></section>
@@ -161,7 +173,29 @@ function render() {
   else if (S.mode === "review") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed. This is the <b>last session</b>, rebuilt from Zerodha's real 5-minute candles: chart, levels, stance changes and the alerts it would have sent. Order flow, drivers and live alerts appear when the desk goes live at 09:10 on the next trading day (after your Zerodha login).</div>`; }
   else if (S.mode === "idle") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed or not logged in to Zerodha yet. The live desk starts at 09:10 once you have logged in.</div>`; }
   else b.hidden = true;
-  action(); tiles(); chart(); now(); drivers(); feed(); of(); dv(); hist();
+  action(); tiles(); chart(); now(); drivers(); feed(); of(); dv(); hist(); ctxPanel();
+}
+// ---------------------------------------------------------------- today: events, news, global
+function ctxPanel() {
+  const c = S.context;
+  $("ctxcard").hidden = !c || !c.day;
+  if (!c || !c.day) return;
+  const d = new Date(c.day + "T12:00:00"), today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) === c.day;
+  $("ctxh").textContent = (today ? "Today" : "Next session · " + d.toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" }))
+    + " · events · news · global";
+  $("ctxm").textContent = c.calendar && !c.calendar.checked ? "⚠️ calendar not up to date" : "";
+  $("cev").innerHTML = c.events.length ? c.events.map(e => `<div class="ev"><div>${esc(e.line)}</div>${e.note ? `<div class="n">${esc(e.note)}</div>` : ""}</div>`).join("")
+    : '<p class="empty">Nothing scheduled.</p>';
+  const dot = n => n.impact === "high" ? "🔴" : "🟠", lean = b => b === "adverse" ? " ↓" : b === "supportive" ? " ↑" : "";
+  $("cnews").innerHTML = c.news.length ? c.news.map(n => `<li>${dot(n)}${n.results ? " 📊" : ""} ${n.link ? `<a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a>` : esc(n.title)}
+      <div class="m">${esc(n.at)} · ${esc(n.publisher)} · ${esc(n.reasons || "")}${lean(n.bias)}</div></li>`).join("")
+    : '<li class="empty">No important headlines in the last 6 hours.</li>';
+  const g = c.global;
+  if (!g || !g.items.length) { $("cgl").innerHTML = '<p class="empty">Not set up yet (needs a free FRED key).</p>'; return; }
+  const tone = { "risk-on": "🟢 risk-on (supportive)", "risk-off": "🔴 risk-off (adverse)", shock: "🚨 SHOCK", mixed: "⚪ mixed" }[g.tone] || g.tone;
+  $("cgl").innerHTML = `<div style="margin-bottom:8px"><b>${esc(tone)}</b> <span class="s">as of ${esc(g.as_of)}</span>${g.shocks.length ? `<div class="bear">${esc(g.shocks.join(" · "))}</div>` : ""}</div>
+    <div class="gl">${g.items.map(i => `<div>${esc(i.name)}${i.stale ? ' <span class="s">(old)</span>' : ""}</div>
+      <div class="num ${i.effect === "supportive" ? "bull" : i.effect === "adverse" ? "bear" : ""}">${i.change >= 0 ? "+" : ""}${Number(i.change).toFixed(2)}${i.unit === "pts" ? " pts" : "%"}</div>`).join("")}</div>`;
 }
 
 // ---------------------------------------------------------------- test mode: /?test=buy|sell|reversal|target|closing

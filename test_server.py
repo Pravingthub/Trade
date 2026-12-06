@@ -467,3 +467,28 @@ def test_scheduled_event_window_holds_back_ideas(day):
     rec = _live_idea(e, "rbi-setup", datetime(2026, 11, 30, 10, 5, tzinfo=IST))
     assert rec.kind == "paused" and "RBI policy decision at 10:00" in rec.text
     e.events = []
+
+
+def test_context_panel_shows_events_news_and_global(tmp_path):
+    import json as _j
+    from datetime import timezone
+
+    import pravin_news as N
+    ev = tmp_path / "events.csv"
+    ev.write_text("# reviewed: 2026-12-06\ndate,time_ist,region,event,impact,verified,source,previous,expected,actual,actual_source\n"
+                  "2026-12-08,10:00,IN,RBI monetary policy decision,high,yes,rbi.org.in,,,,\n")
+    con = N.connect(tmp_path / "news.db")
+    now = datetime(2026, 12, 7, 18, 0, tzinfo=IST)                                  # Monday evening: shows Tuesday
+    items = [N.Item("et", "ET Markets", "Missile strike near border", "https://x/1", now.astimezone(timezone.utc)),
+             N.Item("et", "ET Markets", "Nifty ends flat", "https://x/2", now.astimezone(timezone.utc))]
+    N.store(con, items, "NIFTY50", now)
+    con.close()
+    gl = tmp_path / "global.json"
+    gl.write_text(_j.dumps({"as_of": "2026-12-07", "tone": "risk-off", "shocks": [], "items": [
+        {"name": "S&P 500", "value": 6000, "change": -1.1, "unit": "%", "effect": "adverse", "stale": False}]}))
+    c = PS.context_panel(now, tmp_path / "news.db", ev, gl, is_session=lambda d: d.weekday() < 5)
+    assert c["day"] == "2026-12-08"
+    assert any("RBI" in e["line"] and e["pause"] == ["09:45", "10:45"] for e in c["events"])
+    assert any("expiry" in e["line"] for e in c["events"])
+    assert [n["title"] for n in c["news"]] == ["Missile strike near border"]                 # routine headlines left out
+    assert c["global"]["tone"] == "risk-off" and c["calendar"]["checked"]
