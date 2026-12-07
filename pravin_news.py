@@ -76,6 +76,10 @@ RULES = [
     (r"(circuit breaker|trading halt\w*|market halt\w*|(nse|bse) (glitch|outage|technical (issue|glitch)))", 8,
      "trading halt or outage", "NIFTY50|BANKNIFTY", None),
     (r"\b(fed|federal reserve|fomc|powell|warsh)\b.*\b(cut|hike|rates?)\b", 6, "US Fed", "NIFTY50|BANKNIFTY", None),
+    (r"\b(cuts?|lowers?|reduces?|slashes) (its )?(key |interest |policy |benchmark )?rates?\b", 0, "rate cut",
+     "NIFTY50|BANKNIFTY", "supportive"),
+    (r"\b(hikes?|raises?|lifts?) (its )?(key |interest |policy |benchmark )?rates?\b", 0, "rate hike",
+     "NIFTY50|BANKNIFTY", "adverse"),
     (r"(rbi governor|finance minister|prime minister|sebi chief)\W+(\w+\W+){0,3}(resign\w*|sacked|removed|steps down)", 7,
      "top official exit", "NIFTY50|BANKNIFTY", None),
     (r"\b(election results?|exit polls?|counting day)\b", 6, "election", "NIFTY50|BANKNIFTY", None),
@@ -148,7 +152,37 @@ RESULTS = re.compile(r"financial results|quarterly results|results for the quart
                      r"\bq[1-4] (results|earnings|profit|net profit)\b|net profit (rises|falls|jumps|drops|surges|slumps)")
 
 
+# Media headlines ABOUT rates are often speculation ("hike bets cool", "how may a Fed hike affect gold"), not a decision.
+# Those never pause trades: at most medium impact, and their direction comes from the words around them.
+RATE_REASONS = {"rate cut", "rate hike", "monetary policy", "US Fed"}
+SPECULATION = re.compile(r"\b(bets?|hopes?|expectations?|odds|may|might|could|how|explained|outlook|looms?|ahead of|"
+                         r"what to (expect|watch)|preview|likely|seen|fears?|worries|wagers?)\b|\?")
+DIRECTION = [
+    (r"(hike|tightening|hawkish)\W+(\w+\W+){0,2}(bets?|fears?|worries|odds|expectations?)\W+(\w+\W+){0,1}"
+     r"(cool|ease|eases|eased|easing|fade|fades|faded|recede|ebb|drop|fall|wane)", "supportive"),
+    (r"(cut|easing|dovish)\W+(\w+\W+){0,2}(bets?|hopes?|odds|expectations?)\W+(\w+\W+){0,1}"
+     r"(rise|rises|grow|grows|jump|jumps|build|builds|firm|surge)", "supportive"),
+    (r"(hike|tightening|hawkish)\W+(\w+\W+){0,2}(bets?|fears?|worries|odds|expectations?)\W+(\w+\W+){0,1}"
+     r"(rise|rises|grow|grows|jump|jumps|build|builds|firm|surge)", "adverse"),
+    (r"(cut|easing|dovish)\W+(\w+\W+){0,2}(bets?|hopes?|odds|expectations?)\W+(\w+\W+){0,1}"
+     r"(cool|ease|fade|fades|faded|recede|ebb|drop|fall|dim|wane)", "adverse"),
+]
+
+
 def score(title: str, default_affects: str) -> dict:
+    out = _score(title, default_affects)
+    t = title.lower()
+    rates = RATE_REASONS & {r.strip() for r in out["reasons"].split(",")}
+    if rates and SPECULATION.search(t) and not out["reasons"].startswith("heavyweight"):
+        direction = next((b for pat, b in DIRECTION if re.search(pat, t)), None)
+        if out["impact"] == "high":
+            out["impact"] = "medium"                   # talk about rates is not a rate decision: no pause, no alarm
+        out["bias"] = direction or "neutral"
+        out["reasons"] += ", speculation about rates (not a decision)"
+    return out
+
+
+def _score(title: str, default_affects: str) -> dict:
     t = title.lower()
     s, reasons, affects, biases = 0, [], set(filter(None, default_affects.split("|"))), set()
     if RESULTS.search(t):

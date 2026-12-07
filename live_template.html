@@ -73,6 +73,10 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .overlay .card.flash-r{animation:pop .25s ease-out,flashR .9s ease-in-out .25s infinite}
 @media (prefers-reduced-motion:reduce){.flash-g,.flash-r{animation-duration:1.6s}}
 .act.notice.straddle{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
+.act.notice.info{border-color:var(--warn);background:linear-gradient(180deg,var(--warn-t),var(--panel) 70%)}
+@keyframes flashA{0%,100%{box-shadow:0 0 0 0 rgba(224,160,48,0),inset 0 0 0 999px rgba(224,160,48,0)}
+  50%{box-shadow:0 0 0 7px rgba(224,160,48,1),0 0 34px 10px rgba(224,160,48,.6),inset 0 0 0 999px rgba(224,160,48,.22)}}
+.flash-a{animation:flashA .9s ease-in-out infinite;border-color:var(--warn)!important;border-width:3px!important}
 .act.notice.news{border-color:var(--warn);background:linear-gradient(180deg,var(--warn-t),var(--panel) 70%)}
 .act.notice.profit{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
 .ctx{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
@@ -245,6 +249,7 @@ function testAction() {
     reversal: note("cancel", "❌ DON'T TAKE IT: NIFTY 25,700 CE (TEST)", "NIFTY reversed to 25,668, more than halfway to the stop 25,640. The setup failed: skip it."),
     target: note("profit", "🎯 TARGET HIT: SELL NOW: NIFTY 25,700 CE (TEST)", "NIFTY at 25,820: the index reached the target. Book the profit."),
     closing: note("exit", "⏰ MARKET CLOSING: EXIT BY 15:15 (TEST)", "5 minutes left. Close any open intraday option positions now."),
+    info: note("info", "ℹ️ INFORMATION ONLY: NIFTY near Put wall 25,700 (TEST)", "NIFTY 25,706.40 is 6 pts above the Put wall 25,700 · next below: CPR top 25,676 · Option writers usually defend this strike; a clean break often runs to the next level. · No trade yet."),
     straddle: note("straddle", "🟠 PROMISING · PAPER: EXPIRY STRADDLE (TEST)", "SELL NIFTY 25,700 CE at ₹47.90 (stop: buy back at ₹72.00) · SELL NIFTY 25,700 PE at ₹44.90 (stop: buy back at ₹67.50) · buy back whatever is left by 15:15 · 1 lot = 65 each · past record: +0.18R an expiry (~₹558 a lot after costs), worst day −₹7,909 a lot"),
     straddlestop: note("exit", "🛑 CALL STOP HIT: BUY BACK NIFTY 25,700 CE NOW (TEST)", "NIFTY 25,700 CE at ₹73.00 (sold at ₹47.90): ₹-1,638 on this leg a lot. Keep the PE: its stop is ₹67.50."),
     straddleend: note("profit", "⏰ 15:15: BUY BACK THE STRADDLE NOW (TEST)", "NIFTY 25,700 CE sold ₹47.90, bought back ₹73.10 (stop) · NIFTY 25,700 PE sold ₹44.90, bought back ₹5.10 · result +₹904 a lot after charges (+0.31R) · so far 1 expiry day(s): 1 won, total ₹904 a lot") }[TEST] || null;
@@ -257,7 +262,7 @@ try { poppedFor = localStorage.getItem("vr-pop"); } catch (e) {}
 function unlock() {
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
   $("sound").hidden = true; try { localStorage.setItem("vr-sound", "1"); } catch (e) {}
-  if (alarmOn && sirenN === 0) setTimeout(() => { siren(); sirenN++; }, 50);
+  if (alarmOn && alarmOn !== "a" && sirenN === 0) setTimeout(() => { siren(); sirenN++; }, 50);
 }
 // Phones allow sound only after a tap on the page; any tap anywhere counts, so after the first
 // time the reminder stays hidden: the next tap anywhere (a link, a card, the chart) switches sound on.
@@ -313,7 +318,7 @@ function alarm(color) {                               // color: "g" green or "r"
 function paintAlarm() {                               // the action card and the popup box glow; the words stay still
   for (const el of [$("action"), $("pop").querySelector("section")]) {
     if (!el) continue;
-    el.classList.remove("flash-g", "flash-r");
+    el.classList.remove("flash-g", "flash-r", "flash-a");
     if (alarmOn) el.classList.add("flash-" + alarmOn);
   }
 }
@@ -363,6 +368,14 @@ function action() {
       poppedFor = a.id; try { localStorage.setItem("vr-pop", a.id); } catch (e) {}
       $("pop").innerHTML = `<section class="card act trade">${tradeCard(a, true)}</section>`; $("pop").hidden = false;
       alarm(a.side === "short" ? "r" : "g"); flashTitle();
+    }
+  } else if (a.type === "notice" && a.style === "info") {   // information only: amber, one soft tone, no popup
+    el.className = "card c12 act notice info";
+    el.innerHTML = `<div class="pb"><div class="big">${esc(a.headline)}</div><div style="font-size:17px;margin-top:6px;line-height:1.5">${String(a.lines[0] || "").split(" · ").map(esc).join("<br>")}</div></div>`;
+    if (poppedFor !== a.id) {
+      poppedFor = a.id; try { localStorage.setItem("vr-pop", a.id); } catch (e) {}
+      stopAlarm(); alarmOn = "a"; paintAlarm(); ding();
+      const mine = a.id; setTimeout(() => { if (alarmOn === "a" && poppedFor === mine) stopAlarm(); }, 8000);
     }
   } else if (a.type === "notice") {                  // "don't take it" / "exit now": just as loud as a trade
     el.className = "card c12 act notice " + a.style;

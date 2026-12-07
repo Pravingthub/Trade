@@ -148,6 +148,8 @@ class Engine:
                 v = self._drv_view(iid)
                 for k, text in self.drivers.alerts(iid, w.name, v, ts):
                     out.append(self._alert(w, Alert(f"driver-{iid}-{k}-{ts:%H%M}", "driver", text, ts)))
+            if self.mode == "live" and not self.catching_up:
+                self._approach(w, iid, ts, px)
             self.version += 1
             return out
 
@@ -155,12 +157,18 @@ class Engine:
 
     def _action(self, now: datetime, inst: list[dict]) -> dict:
         """One answer to "what do I do right now?" for the top of the desk."""
+        info = None
         for r in self.alerts:                           # newest first
             if r.kind == "notice":
                 age = (now - datetime.fromisoformat(r.at)).total_seconds()
+                card = {"type": "notice", "id": r.id, "style": r.data["style"], "headline": r.data["headline"],
+                        "lines": [r.data["why"]], "at": r.at}
+                if r.data["style"] == "info":           # information only: shown when nothing more important is up
+                    if info is None and 0 <= age <= self.INFO_FOR_S:
+                        info = card
+                    continue
                 if 0 <= age <= self.NOTICE_FOR_S:
-                    return {"type": "notice", "id": r.id, "style": r.data["style"], "headline": r.data["headline"],
-                            "lines": [r.data["why"]], "at": r.at}
+                    return card
                 continue
             if r.kind != "setup" or r.status != "open" or not (r.data or {}).get("headline"):
                 continue
@@ -174,6 +182,8 @@ class Engine:
                         "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
                                   "target": r.data["target"], "instrument": r.data["instrument"]},
                         "option": o, "text": r.text}
+        if info is not None:
+            return info
         if self.mode in ("review", "idle"):
             return {"type": "closed", "headline": "Market closed",
                     "lines": ["The desk goes live at 09:10 on the next trading day, after your Zerodha login."]}
@@ -192,6 +202,51 @@ class Engine:
         return {"type": "none", "headline": "NO TRADE · wait", "lines": lines}
 
     NOTICE_FOR_S = 180                                 # a "don't take it" / "exit now" card stays up this long
+    INFO_FOR_S = 120                                   # an "information only" card stays up this long
+    NEAR_PCT, AWAY_PCT = 0.03, 0.15                    # "near" a level: within 0.03% (NIFTY ~8 pts); re-armed beyond 0.15%
+    INFO_COOLDOWN_MIN, INFO_MAX_PER_DAY = 30, 8        # per level / per index
+    INFO_FROM, INFO_UNTIL = time(9, 30), time(15, 0)
+
+    def _approach(self, w: Watcher, iid: str, ts: datetime, px: float) -> None:
+        """INFORMATION ONLY: price is about to test a key level (CPR, PDH/PDL, R1/S1, OI walls). Not a trade."""
+        t = ts.astimezone(IST)
+        if not (self.INFO_FROM <= t.time() < self.INFO_UNTIL) or px <= 0:
+            return
+        levels = {k: float(v) for k, v in w.levels.items() if v}
+        levels.update(getattr(self, "_walls", {}).get(iid, {}))
+        armed = self.__dict__.setdefault("_near", {}).setdefault(iid, {})
+        count = self.__dict__.setdefault("_info_n", {})
+        for name, lvl in levels.items():
+            gap = abs(px - lvl) / px * 100
+            st = armed.setdefault(name, {"armed": True, "last": None})
+            if gap >= self.AWAY_PCT:
+                st["armed"] = True
+                continue
+            if gap > self.NEAR_PCT or not st["armed"]:
+                continue
+            if st["last"] is not None and (t - st["last"]).total_seconds() < self.INFO_COOLDOWN_MIN * 60:
+                continue
+            key = (iid, t.date())
+            if count.get(key, 0) >= self.INFO_MAX_PER_DAY:
+                return
+            st["armed"], st["last"] = False, t
+            count[key] = count.get(key, 0) + 1
+            above = px > lvl
+            beyond = sorted((v for v in levels.values() if (v < lvl if above else v > lvl)), reverse=above)
+            nxt = next((f"{n} {v:,.0f}" for v in beyond[:1] for n, vv in levels.items() if vv == v), None)
+            if name.startswith("CPR"):
+                then = (f"A break {'below' if above else 'above'} the CPR would turn the stance "
+                        f"{'toward short (puts)' if above else 'toward long (calls)'}.")
+            elif "wall" in name:
+                then = "Option writers usually defend this strike; a clean break often runs to the next level."
+            else:
+                then = "A clean break could set up a trade."
+            short = {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, w.name)
+            why = (f"{short} {px:,.2f} is {abs(px - lvl):,.0f} pts {'above' if above else 'below'} the {name} {lvl:,.0f}"
+                   + (f" · next {'below' if above else 'above'}: {nxt}" if nxt else "") + f" · {then} · No trade yet.")
+            self._notice(None, ts, "info", f"ℹ️ INFORMATION ONLY: {short} near {name} {lvl:,.0f}", why,
+                         nid=f"info-{iid}-{name}-{t:%H%M%S}", loud=False)
+            return
     REVERSAL_SHARE = 0.5                               # an untaken idea is called off once price goes this far toward its stop
 
     def _follow(self, iid: str, ts: datetime, px: float) -> None:
@@ -324,7 +379,7 @@ class Engine:
         return {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, iid)
 
     def _notice(self, rec: AlertRec | None, ts: datetime, style: str, headline: str, why: str,
-                telegram: bool = True, nid: str | None = None) -> None:
+                telegram: bool = True, nid: str | None = None, loud: bool = True) -> None:
         """A follow-up to a trade card (or a day-level warning), on the desk (card + popup) and on Telegram."""
         if rec is not None:
             plan = (rec.data or {}).get("option_plan") or {}
@@ -342,7 +397,7 @@ class Engine:
         self.version += 1
         if telegram and self.tg is not None and not self.catching_up:
             try:
-                self.tg.notify(text, loud=True, key=f"notice-{n.id}")
+                self.tg.notify(text, loud=loud, key=f"notice-{n.id}")
             except Exception as e:
                 print("telegram failed:", e)
 
@@ -568,7 +623,13 @@ class Engine:
         lines = [{"name": k, "price": float(v)} for k, v in w.levels.items()]
         lines.append({"name": "Pivot", "price": float(c.pivot)})
         ch = ((derivs.get("indices") or {}).get(iid) or {}).get("chain") or {}
+        walls = {}
         if ch.get("available"):
+            if ch.get("resistance"):
+                walls["Call wall"] = float(ch["resistance"][0]["strike"])
+            if ch.get("support"):
+                walls["Put wall"] = float(ch["support"][0]["strike"])
+            self.__dict__.setdefault("_walls", {})[iid] = walls
             if ch.get("resistance"):
                 lines.append({"name": "Call wall", "price": float(ch["resistance"][0]["strike"]), "oi": True})
             if ch.get("support"):

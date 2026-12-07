@@ -521,3 +521,39 @@ def test_health_reaches_the_desk(day):
     e, _ = day
     e.health = [{"name": "Zerodha login", "ok": False, "detail": "not logged in"}]
     assert e.state()["health"][0]["ok"] is False
+
+
+def test_information_only_when_price_nears_a_key_level(day):
+    e, _ = day
+    sent = []
+    e.tg = type("T", (), {"notify": lambda self, text, **k: sent.append((text, k.get("loud"))) or "sent"})()
+    e.mode, e.catching_up, e.events = "live", False, []
+    e.alerts.clear()
+    w = e.watchers["NIFTY50"]
+    w.levels = {"CPR top": 25676.0, "CPR bottom": 25630.0, "PDH": 25803.0, "PDL": 25481.0}
+    e._walls = {"NIFTY50": {"Put wall": 25700.0}}
+    e._near, e._info_n = {}, {}
+    t0 = datetime(2026, 12, 7, 12, 0, tzinfo=IST)
+    e._approach(w, "NIFTY50", t0, 25760.0)                                 # far from everything
+    assert not sent
+    e._approach(w, "NIFTY50", t0 + timedelta(minutes=1), 25705.0)          # 5 pts above the put wall
+    text, loud = sent[-1]
+    assert text.startswith("ℹ️ INFORMATION ONLY: NIFTY near Put wall 25,700") and "next below: CPR top 25,676" in text
+    assert loud is False and "No trade yet" in text
+    e._approach(w, "NIFTY50", t0 + timedelta(minutes=2), 25703.0)          # still near: no repeat
+    assert len(sent) == 1
+    e._approach(w, "NIFTY50", t0 + timedelta(minutes=3), 25680.0)          # now near the CPR top
+    assert "CPR top" in sent[-1][0] and "toward short (puts)" in sent[-1][0]
+    a = e._action(t0 + timedelta(minutes=3, seconds=5), [])
+    assert a["type"] == "notice" and a["style"] == "info"
+
+
+def test_information_never_hides_a_trade_card(day):
+    e, _ = day
+    e.tg, e.events = None, []
+    e._news_pause = None
+    e.alerts.clear()
+    t0 = datetime(2026, 11, 30, 11, 0, tzinfo=IST)
+    _live_idea(e, "trade-first", t0)
+    e._notice(None, t0 + timedelta(seconds=30), "info", "ℹ️ INFORMATION ONLY: x", "y", loud=False)
+    assert e._action(t0 + timedelta(seconds=40), [])["type"] == "trade"

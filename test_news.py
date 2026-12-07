@@ -132,3 +132,16 @@ def test_prohibitory_orders_against_individuals_are_routine_not_adverse():
     sc = N.score("Prohibitory Order No. 1583 of 2026 issued against CAT Technologies Limited in the matter of CAT Technologies Ltd.", "")
     assert sc["bias"] == "routine" and sc["impact"] == "low"
     assert N.score("SEBI tightens margin rules for index derivatives", "")["bias"] == "adverse"
+
+
+def test_talk_about_rates_does_not_ring_the_alarm():
+    import pravin_news as N
+    cool = N.score("Rupee inches higher as Fed rate hike bets cool, traders cite muted flows", "NIFTY50|BANKNIFTY")
+    assert cool["impact"] == "medium" and cool["bias"] == "supportive"
+    how = N.score("Gold prices: How may US Fed rate hike affect gold, silver rates in India? Explained", "NIFTY50")
+    assert how["impact"] == "medium" and how["bias"] == "neutral"
+    rise = N.score("Fed rate hike bets rise after strong jobs data", "NIFTY50")
+    assert rise["impact"] == "medium" and rise["bias"] == "adverse"
+    assert N.score("Fed cuts rates by 25 bps", "NIFTY50")["bias"] == "supportive"
+    assert N.score("RBI hikes repo rate by 25 bps", "BANKNIFTY")["impact"] == "high"
+    assert N.score("Missile strike near border; Sensex crashes 900 points", "NIFTY50")["impact"] == "high"
