@@ -485,7 +485,8 @@ class Engine:
             if k in fired:
                 continue
             fired.add(k)
-            self._notice(None, ts, "info", headline, why, nid=f"mom-{iid}-{key}-{ts:%Y%m%d%H%M}", loud=False)
+            self._notice(None, ts, "info", headline, why, nid=f"mom-{iid}-{key}-{ts:%Y%m%d%H%M}", loud=False,
+                         tg_key=f"mom-{iid}-{key}-{ts.astimezone(IST):%Y%m%d}")
 
     def _approach(self, w: Watcher, iid: str, ts: datetime, px: float) -> None:
         """INFORMATION ONLY: price is about to test a key level (CPR, PDH/PDL, R1/S1, OI walls). Not a trade."""
@@ -522,10 +523,11 @@ class Engine:
             else:
                 then = "A clean break could set up a trade."
             short = {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, w.name)
-            why = (f"{short} {px:,.2f} is {abs(px - lvl):,.0f} pts {'above' if above else 'below'} the {name} {lvl:,.0f}"
+            why = (f"Price {px:,.2f}, {abs(px - lvl):,.0f} pts {'above' if above else 'below'} the {name} {lvl:,.0f}"
                    + (f" · next {'below' if above else 'above'}: {nxt}" if nxt else "") + f" · {then} · No trade yet.")
             self._notice(None, ts, "info", f"ℹ️ INFORMATION ONLY: {short} near {name} {lvl:,.0f}", why,
-                         nid=f"info-{iid}-{name}-{t:%H%M%S}", loud=False)
+                         nid=f"info-{iid}-{name}-{t:%H%M%S}", loud=False,
+                         tg_key=f"info-{iid}-{name}-{t:%Y%m%d}", cooldown_min=self.INFO_COOLDOWN_MIN)
             return
     REVERSAL_SHARE = 0.5                               # an untaken idea is called off once price goes this far toward its stop
 
@@ -659,7 +661,8 @@ class Engine:
         return {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, iid)
 
     def _notice(self, rec: AlertRec | None, ts: datetime, style: str, headline: str, why: str,
-                telegram: bool = True, nid: str | None = None, loud: bool = True) -> None:
+                telegram: bool = True, nid: str | None = None, loud: bool = True,
+                tg_key: str | None = None, cooldown_min: int | None = None) -> None:
         """A follow-up to a trade card (or a day-level warning), on the desk (card + popup) and on Telegram."""
         if rec is not None:
             plan = (rec.data or {}).get("option_plan") or {}
@@ -677,7 +680,12 @@ class Engine:
         self.version += 1
         if telegram and self.tg is not None and not self.catching_up:
             try:
-                self.tg.notify(text, loud=loud, key=f"notice-{n.id}")
+                if style == "info":                    # tidy card; same key = never repeated, even after a restart
+                    import pravin_notify as NT
+                    self.tg.notify(NT.info_card(title, why), loud=loud, key=tg_key or f"notice-{n.id}",
+                                   html=True, cooldown_min=cooldown_min)
+                else:
+                    self.tg.notify(text, loud=loud, key=f"notice-{n.id}")
             except Exception as e:
                 print("telegram failed:", e)
 
@@ -1179,9 +1187,23 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
 
     import pravin_market as M
     kt = KiteTicker(api_key, access_token)
+    depth = None
+    try:                                                   # full-depth recording for a later order-flow test
+        import pravin_depth as DR
+        say = (lambda text: e.tg.notify(text, loud=False, key=f"depth-stop-{datetime.now(IST):%Y%m%d}")) if e.tg else None
+        depth = DR.DepthRecorder(say=say)
+        depth.describe({int(k): {"symbol": v[1], "kind": v[0]} for k, v in routes.items()})
+    except Exception as ex:
+        print("depth recorder off:", ex)
+    opt_tokens: set[int] = set()
 
     def on_ticks(ws, ticks):
         now = datetime.now(IST)
+        if depth is not None:
+            try:
+                depth.add(ticks)
+            except Exception as ex:                        # recording never stops the desk
+                print("depth record failed:", ex)
         for t in ticks:
             kind, name = routes.get(t["instrument_token"], (None, None))
             if kind == "index":
@@ -1203,9 +1225,34 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
             ws.set_mode(ws.MODE_QUOTE, quote)
         if fut:
             ws.set_mode(ws.MODE_FULL, fut)
+        if opt_tokens:                                     # after a reconnect: the options again
+            ws.subscribe(sorted(opt_tokens))
+            ws.set_mode(ws.MODE_FULL, sorted(opt_tokens))
 
     kt.on_ticks, kt.on_connect = on_ticks, on_connect
     kt.connect(threaded=True)
+
+    def options_loop():
+        """Every 5 minutes: subscribe the at-the-money +/- 5 strikes (old ones stay), in full mode."""
+        nfo = None
+        while datetime.now(IST).time() < time(15, 31) and depth is not None:
+            try:
+                if nfo is None:
+                    nfo = e.kite.instruments("NFO")
+                spots = {i: (e.prices.get(i) or {}).get("price") for i in ("NIFTY50", "BANKNIFTY")}
+                picks = DR.option_picks(nfo, spots, datetime.now(IST).date())
+                new = sorted(set(picks) - opt_tokens)
+                if new and kt.is_connected():
+                    kt.subscribe(new)
+                    kt.set_mode(kt.MODE_FULL, new)
+                    opt_tokens.update(new)
+                    depth.describe({k: picks[k] for k in new})
+            except Exception as ex:
+                print("option subscribe failed:", ex)
+            threading.Event().wait(300)
+        if depth is not None:
+            depth.flush()
+    threading.Thread(target=options_loop, daemon=True).start()
 
     def derivs_loop():
         while datetime.now(IST).time() < time(15, 31):
@@ -1694,8 +1741,9 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                     e._notice(None, datetime.now(IST), "info", head, why, telegram=False,
                               nid=f"catchup-{datetime.now(IST):%Y%m%d%H%M}", loud=False)
                     if tg:
-                        tg.notify(f"{head}\n" + why.replace(" · ", "\n") + f"\n(The desk read today's {n} earlier "
-                                  "5-minute candles, so levels, stance and chart cover the whole day.)",
+                        import pravin_notify as NT
+                        parts = why.split(" · ")
+                        tg.notify(NT.card("⏪", head.replace("⏪", "").strip(), parts[:-1], parts[-1]), html=True,
                                   loud=False, key=f"catchup-{datetime.now(IST):%Y%m%d%H%M}")
                 start_live_feed(e, routes, load_env()["KITE_API_KEY"], load_token())
             except Exception as ex:

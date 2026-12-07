@@ -539,8 +539,9 @@ def test_information_only_when_price_nears_a_key_level(day):
     assert not sent
     e._approach(w, "NIFTY50", t0 + timedelta(minutes=1), 25705.0)          # 5 pts above the put wall
     text, loud = sent[-1]
-    assert text.startswith("ℹ️ INFORMATION ONLY: NIFTY near Put wall 25,700") and "next below: CPR top 25,676" in text
-    assert loud is False and "No trade yet" in text
+    assert text.startswith("ℹ️ <b>NIFTY near Put wall 25,700</b>\nPrice 25,705.00, 5 pts above the Put wall")
+    assert "\nNext below: CPR top 25,676\n" in text
+    assert loud is False and text.endswith("<i>Information only · no trade</i>") and "No trade yet" not in text
     e._approach(w, "NIFTY50", t0 + timedelta(minutes=2), 25703.0)          # still near: no repeat
     assert len(sent) == 1
     e._approach(w, "NIFTY50", t0 + timedelta(minutes=3), 25680.0)          # now near the CPR top

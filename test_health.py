@@ -26,14 +26,14 @@ class E:
         self.watchers = {"NIFTY50": W(t)}
 
 
-def test_login_missing_at_905_alerts_once(tmp_path):
+def test_login_missing_at_1045_alerts_once(tmp_path):
     _global(tmp_path)
     sent = []
     h = H.Health(lambda text, key: sent.append(text), root=tmp_path)
-    h.check(at(9, 0), True, False)
+    h.check(at(10, 30), True, False)                                       # your usual login time: no alarm yet
     assert not sent
-    h.check(at(9, 5), True, False)
-    h.check(at(9, 6), True, False)
+    h.check(at(10, 45), True, False)
+    h.check(at(10, 46), True, False)
     assert len(sent) == 1 and sent[0].startswith("🔴 No Zerodha login")
     assert next(x for x in h.snapshot() if x["name"] == "Zerodha login")["ok"] is False
 
@@ -95,4 +95,4 @@ def test_restart_in_market_hours_is_reported(tmp_path):
     h.started(at(7, 0), True)
     assert not sent
     h.started(at(11, 0), True)
-    assert sent and sent[0].startswith("ℹ️ The desk restarted at 11:00")
+    assert sent and sent[0] == "🔄 Desk restarted 11:00 · alerts kept"

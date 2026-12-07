@@ -15,6 +15,7 @@ for phone alerts (otherwise alerts print to the terminal).
 from __future__ import annotations
 
 import argparse
+import re
 import threading
 import time as _time
 from dataclasses import dataclass, field
@@ -432,6 +433,12 @@ def route(n, alert: Alert, paper: bool) -> str:
                         buttons=NT.setup_buttons(aid))
     if alert.kind == "level":
         return n.notify("📍 " + alert.text, loud=False, key=alert.key + f"{alert.at:%Y%m%d}")
+    if alert.kind == "driver":                   # one card per index and kind per hour, across restarts too
+        base = alert.key.rsplit("-", 1)[0] if alert.key.count("-") >= 3 else alert.key
+        mv = re.search(r"of the ([+-])", alert.text)
+        base += {"+": "-up", "-": "-down"}.get(mv.group(1), "") if mv else ""    # a flip in direction is news
+        return n.notify(NT.driver_card(alert.text), loud=False, key=base + f"{alert.at:%Y%m%d}", html=True,
+                        cooldown_min=60)
     icon = {"stance": "🧭 ", "feed": "📡 ", "paper": "📝 ", "driver": "⚖️ "}.get(alert.kind, "")
     return n.notify(icon + alert.text, loud=alert.kind in LOUD_KINDS, key=alert.key + f"{alert.at:%Y%m%d}")
 

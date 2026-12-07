@@ -1,7 +1,7 @@
 """Health guard: tells you (Telegram + a box on the desk) when something quietly stops working.
 
 Checked every 20 seconds by the desk's supervisor:
-  Zerodha login     no login by 09:05 on a trading day → no alerts or recording until you log in
+  Zerodha login     no login by 10:45 on a trading day → no alerts or recording until you log in
   Live feed         no price update for 2 minutes during the session (and when it comes back)
   News              the news feeds failing for 10 minutes during the session
   Global markets    the 7:50 fetch did not produce today's file
@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 BACKUPS = ROOT / "data" / "backups"
 KEEP_BACKUPS = 14
-LOGIN_BY = time(9, 5)
+LOGIN_BY = time(10, 45)                    # you usually log in around 10:30
 FEED_QUIET_S = 120
 NEWS_FAIL_S = 600
 DISK_PCT = 85
@@ -56,8 +56,7 @@ class Health:
     # ------------------------------------------------------------------ events from the supervisor
     def started(self, now: datetime, session: bool) -> None:
         if session and time(9, 0) <= now.time() < time(15, 30):
-            self._say(f"restart-{now:%Y%m%d%H%M}", f"ℹ️ The desk restarted at {now:%H:%M}. Journal and today's alerts are kept; "
-                                                    "it reads today's candles again before going live.")
+            self._say(f"restart-{now:%Y%m%d%H%M}", f"🔄 Desk restarted {now:%H:%M} · alerts kept")
 
     def note_news(self, ok: bool, now: datetime) -> None:
         if ok:

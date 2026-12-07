@@ -214,3 +214,67 @@ def test_calendar_review_reminder_before_and_after_expiry(tmp_path):
     n3, f3 = notifier(tmp_path / "c", datetime(2026, 12, 2, 12, 0, tzinfo=IST))
     NT.auto(desk_file(tmp_path, d), n3, datetime(2026, 12, 2, 12, 0, tzinfo=IST), state_path=tmp_path / "s3.json")
     assert not [p for m, p in f3.calls if m == "sendMessage" and "calendar" in p["text"]]
+
+
+def test_info_and_driver_cards_are_short_bold_and_escaped():
+    import pravin_notify as NT
+    c = NT.driver_card("NIFTY BANK: NARROW: Kotak Bank -1.9% and IDFC First Bank -4.4% explain most of the -285 pts. "
+                       "A move carried by 1-2 stocks reverses more easily.")
+    assert c == ("⚖️ <b>NIFTY BANK · narrow move (−285 pts)</b>\nMostly Kotak Bank −1.9%, IDFC First Bank −4.4%\n"
+                 "A move carried by 1–2 stocks reverses more easily\n<i>Information only</i>")
+    i = NT.info_card("ℹ️ INFORMATION ONLY: A<B near X", "Price 1 · next above: Y · No trade yet.")
+    assert i == "ℹ️ <b>A&lt;B near X</b>\nPrice 1\nNext above: Y\n<i>Information only · no trade</i>"
+
+
+def test_cooldown_dedupe_survives_a_restart(tmp_path):
+    from datetime import datetime, timedelta
+
+    import pravin_notify as NT
+    from pravin_quant import IST
+    calls, now = [], [datetime(2026, 12, 7, 13, 22, tzinfo=IST)]
+
+    def mk():
+        n = NT.Notifier("t", "c", sent_path=tmp_path / "sent.json", clock=lambda: now[0])
+        n.call = lambda method, p: calls.append(p) or {"ok": True}
+        return n
+    assert mk().notify("<b>x</b>", loud=False, key="info-BANKNIFTY-CPR top-20261207", html=True, cooldown_min=30) == "sent"
+    assert calls[-1]["parse_mode"] == "HTML"
+    now[0] += timedelta(minutes=1)                              # the desk restarted: a fresh notifier
+    assert mk().notify("<b>x</b>", loud=False, key="info-BANKNIFTY-CPR top-20261207", html=True, cooldown_min=30) == "duplicate"
+    now[0] += timedelta(minutes=31)
+    assert mk().notify("<b>x</b>", loud=False, key="info-BANKNIFTY-CPR top-20261207", html=True, cooldown_min=30) == "sent"
+
+
+def test_driver_alerts_route_as_cards_once_an_hour(tmp_path):
+    from datetime import datetime, timedelta
+
+    import pravin_live as L
+    import pravin_notify as NT
+    from pravin_live import Alert
+    from pravin_quant import IST
+    now = [datetime(2026, 12, 7, 12, 47, tzinfo=IST)]
+    calls = []
+    n = NT.Notifier("t", "c", sent_path=tmp_path / "s.json", clock=lambda: now[0])
+    n.call = lambda method, p: calls.append(p) or {"ok": True}
+    txt = "NIFTY BANK: NARROW: Kotak Bank -2.0% and IDFC First Bank -3.7% explain most of the -272 pts. A move."
+    assert L.route(n, Alert("driver-BANKNIFTY-narrow-1247", "driver", txt, now[0]), False) == "sent"
+    now[0] += timedelta(minutes=30)                                      # 13:17, after a restart: same story
+    assert L.route(n, Alert("driver-BANKNIFTY-narrow-1317", "driver", txt, now[0]), False) == "duplicate"
+    assert len(calls) == 1 and calls[0]["text"].startswith("⚖️ <b>NIFTY BANK · narrow move (−272 pts)</b>")
+
+
+def test_driver_direction_flip_is_sent_within_the_hour(tmp_path):
+    from datetime import datetime, timedelta
+
+    import pravin_live as L
+    import pravin_notify as NT
+    from pravin_live import Alert
+    from pravin_quant import IST
+    now = [datetime(2026, 12, 7, 12, 47, tzinfo=IST)]
+    n = NT.Notifier("t", "c", sent_path=tmp_path / "s.json", clock=lambda: now[0])
+    n.call = lambda method, p: {"ok": True}
+    down = "NIFTY BANK: NARROW: Kotak Bank -2.0% explain most of the -272 pts. A move."
+    up = "NIFTY BANK: NARROW: Kotak Bank +2.0% explain most of the +240 pts. A move."
+    assert L.route(n, Alert("driver-BANKNIFTY-narrow-1247", "driver", down, now[0]), False) == "sent"
+    now[0] += timedelta(minutes=25)
+    assert L.route(n, Alert("driver-BANKNIFTY-narrow-1312", "driver", up, now[0]), False) == "sent"

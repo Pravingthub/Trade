@@ -44,6 +44,7 @@ DEFAULT_INSTRUMENTS = {          # our id -> (exchange, Kite tradingsymbol)
     "NIFTY50": ("NSE", "NIFTY 50"),
     "BANKNIFTY": ("NSE", "NIFTY BANK"),
 }
+HISTORY_ONLY = {"INDIAVIX": ("NSE", "INDIA VIX")}   # fetched for research (fetch --ids INDIAVIX), never traded
 
 
 # ---------------------------------------------------------------- config
@@ -393,11 +394,14 @@ class StoreProvider:
 # ---------------------------------------------------------------- CLI
 def cmd_fetch(years: float, ids: list[str], intervals: list[str]) -> None:
     kite = kite_client()
-    tokens = resolve_tokens(kite, {i: DEFAULT_INSTRUMENTS[i] for i in ids})
+    known = {**DEFAULT_INSTRUMENTS, **HISTORY_ONLY}
+    tokens = resolve_tokens(kite, {i: known[i] for i in ids})
     store = LocalStore()
-    lots = current_lot_sizes(kite, ids)
-    store.set_meta("lot_sizes", lots)
-    print(f"Current futures lot sizes from Kite: {lots}")
+    traded = [i for i in ids if i in DEFAULT_INSTRUMENTS]
+    if traded:
+        lots = current_lot_sizes(kite, traded)
+        store.set_meta("lot_sizes", {**(store.meta().get("lot_sizes") or {}), **lots})
+        print(f"Current futures lot sizes from Kite: {lots}")
     end = datetime.now(IST).date()
     start = end - timedelta(days=int(365 * years))
     for iid, tok in tokens.items():

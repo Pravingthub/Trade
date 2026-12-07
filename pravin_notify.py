@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -81,19 +82,35 @@ class Notifier:
 
     # ---------------------------------------------------------------- send
     def notify(self, text: str, *, loud: bool, key: str | None = None, buttons: list | None = None,
-               force: bool = False) -> str:
-        """force=True only for a test you trigger yourself: it ignores quiet hours."""
+               force: bool = False, html: bool = False, cooldown_min: int | None = None) -> str:
+        """force=True only for a test you trigger yourself: it ignores quiet hours.
+        html=True: text uses Telegram's HTML tags (<b>, <i>), everything else already escaped (see esc).
+        cooldown_min: the same key may be sent again after this many minutes (default: once, ever).
+        The sent-keys file survives restarts, so a restart never repeats a message."""
         now = self.clock()
         t = now.time()
         if not force and (t >= QUIET_START or t < QUIET_END):
             return "quiet_hours"
         k = hashlib.sha256((key or text).encode()).hexdigest()[:16]
-        if k in self._sent():
-            return "duplicate"
-        chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)] or [""]
+        seen = self._sent().get(k)
+        if seen is not None:
+            if cooldown_min is None:
+                return "duplicate"
+            try:
+                when = datetime.fromisoformat(seen)
+                if when.tzinfo is None and now.tzinfo is not None:
+                    when = when.replace(tzinfo=now.tzinfo)
+                if (now - when).total_seconds() < cooldown_min * 60:
+                    return "duplicate"
+            except ValueError:
+                return "duplicate"
+        size = 3900 if not html else 4000
+        chunks = [text[i:i + size] for i in range(0, len(text), size)] or [""]
         for n, ch in enumerate(chunks):
             p = {"chat_id": self.chat_id, "text": ch, "disable_web_page_preview": "true",
                  "disable_notification": "false" if loud else "true"}
+            if html:
+                p["parse_mode"] = "HTML"
             if buttons and n == len(chunks) - 1:
                 p["reply_markup"] = {"inline_keyboard": [buttons]}
             self.call("sendMessage", p)
@@ -104,6 +121,49 @@ class Notifier:
     def send(self, text: str, dedupe_key: str | None = None, loud: bool = True) -> str:
         """Backward-compatible entry point used by older code."""
         return self.notify(text, loud=loud, key=dedupe_key)
+
+
+# ---------------------------------------------------------------- tidy formats for information messages
+def esc(x: str) -> str:
+    return str(x).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def card(icon: str, title: str, lines: list[str], footer: str = "") -> str:
+    """A short Telegram card: bold title, one fact per line, a grey footer. Returns HTML."""
+    out = [f"{icon} <b>{esc(title)}</b>"] + [esc(x) for x in lines if x and x.strip()]
+    if footer:
+        out.append(f"<i>{esc(footer)}</i>")
+    return "\n".join(out)
+
+
+_TAILS = ("No trade yet.", "No tested rule covers this: watch only, any trade is your own call.")
+
+
+def info_card(headline: str, why: str) -> str:
+    """The desk's INFORMATION ONLY notices: 'ℹ️ INFORMATION ONLY: X' + 'a · b · c' -> a card."""
+    title = headline.replace("ℹ️", "").replace("INFORMATION ONLY:", "").strip()
+    parts = [p.strip() for p in why.split(" · ")]
+    parts = [p for p in parts if p not in _TAILS and not p.startswith("No tested rule covers this")]
+    return card("ℹ️", title, [p[:1].upper() + p[1:] for p in parts], "Information only · no trade")
+
+
+def driver_card(text: str) -> str:
+    """'NIFTY BANK: NARROW: Kotak Bank -1.9% and IDFC First Bank -4.4% explain most of the -285 pts. A move…'"""
+    m = re.match(r"^(.+?): (NARROW|DIVERGENCE|BROAD): (.*)$", text.strip())
+    if not m:
+        bits = [b.strip() for b in re.split(r"(?<=[.:])\s+", text.strip()) if b.strip()]
+        return card("⚖️", bits[0].rstrip(".:"), bits[1:], "Information only")
+    name, kind, rest = m.groups()
+    sentences = [x.strip().rstrip(".") for x in re.split(r"(?<=\.)\s+", rest) if x.strip()]
+    title = f"{name} · {kind.lower()} move"
+    first = sentences[0] if sentences else ""
+    mv = re.search(r"explain most of the ([+-−]?[\d,]+) pts", first)
+    if mv:
+        title += f" ({mv.group(1).replace('-', '−')} pts)"
+        who = first[:mv.start()].strip()
+        sentences[0] = "Mostly " + who.replace(" and ", ", ").replace("-", "−")
+    sentences = [x.replace("1-2", "1–2") for x in sentences]
+    return card("⚖️", title, sentences, "Information only")
 
 
 def from_env(env: dict | None = None) -> Notifier | None:
