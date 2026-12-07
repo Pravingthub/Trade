@@ -702,3 +702,36 @@ def test_no_trade_card_carries_the_explanation(day):
     finally:
         w.builder.done, w.ctx = saved
         e.prices["NIFTY50"] = p0
+
+
+def test_before_login_summary_lists_missed_setups_and_says_dont_chase(day):
+    e, _ = day
+    e.alerts.clear()
+    t = datetime(2026, 12, 7, 10, 20, tzinfo=IST)
+    e.alerts.appendleft(PS.AlertRec("m1", "setup", "⏪ x", t.isoformat(), "BANKNIFTY",
+                                    {"name": "CPR test and rejection", "side": "long", "entry": 64210.5, "validated": False},
+                                    "missed"))
+    head, why = e.missed_summary(datetime(2026, 12, 7, 11, 16, tzinfo=IST))
+    assert head == "⏪ Before the desk started (09:15–11:16)"
+    assert "NIFTY: nothing fired" in why
+    assert "BANKNIFTY: CPR test and rejection fired at 10:20, long (CE) at 64,210.50 (UNPROVEN, missed)" in why
+    assert "Don't chase" in why
+
+
+def test_compact_no_trade_lines(day):
+    import pravin_server as S
+    e, _ = day
+    w, saved = _why_watcher(e, _today_like())
+    try:
+        b = S.why_no_trade(w, 25834.15, datetime(2026, 12, 7, 15, 19, tzinfo=IST))
+        assert b["head"].startswith("25,834 · 158 above CPR · above morning range · ")
+        assert b["brief"] == ("Rules: inside-break off (opened above) · narrow-CPR off (width normal) · "
+                              "rejection missed by 1.1 pts (12:20)")
+        assert b["watch"] == ""
+        mid = S.why_no_trade(w, 25740.0, datetime(2026, 12, 7, 13, 0, tzinfo=IST))
+        assert mid["watch"].startswith("a dip that touches 25,676")
+        e._exp_note = {date(2026, 12, 7): "The paper expiry straddle runs on expiry days only (next: Tue 08 Dec)"}
+        assert e._now_short(datetime(2026, 12, 7, 15, 19, tzinfo=IST)) == (
+            "Now: after 14:30, no new entries; flat by 15:15. Next tested idea: expiry straddle, Tue 08 Dec (paper).")
+    finally:
+        w.builder.done, w.ctx = saved

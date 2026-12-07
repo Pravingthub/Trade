@@ -250,7 +250,45 @@ def why_no_trade(w, px: float | None, now: datetime, expiry_note: str = "") -> d
     tested = "Tested for today · nothing intraday has passed the tests"
     if expiry_note:
         tested += f". {expiry_note}"
-    return {"title": short, "lines": lines, "rules": rules, "now": now_line, "tested": tested + "."}
+    day_word = ""
+    if len(lines) > 1 and lines[1].startswith("Day type · "):
+        day_word = lines[1][len("Day type · "):].split(":")[0].lower() + " day"
+    rel = ("above CPR" if px > c.top else "below CPR" if px < c.bottom else "inside CPR")
+    gap_cpr = px - c.top if px > c.top else c.bottom - px if px < c.bottom else 0
+    head = f"{px:,.0f} · " + (f"{gap_cpr:,.0f} {rel}" if gap_cpr else rel)
+    if orh is not None:
+        head += " · " + ("inside" if orl <= px <= orh else "above" if px > orh else "below") + " morning range"
+    if day_word:
+        head += " · " + day_word
+    brief = [_brief(r) for r in rules if not (r.startswith("Stance") and t > B.LAST_SIGNAL)]
+    watch = now_line.split("watching for: ", 1)[1].rstrip(".") if "watching for: " in now_line else ""
+    return {"title": short, "lines": lines, "rules": rules, "now": now_line, "tested": tested + ".",
+            "head": head, "brief": "Rules: " + " · ".join(brief), "watch": watch}
+
+
+_BRIEF = [
+    (r"^Inside-break: off · opened (\w+)", r"inside-break off (opened \1)"),
+    (r"^Inside-break: fired at (\d\d:\d\d)", r"inside-break fired \1"),
+    (r"^Inside-break: waiting", "inside-break waiting"),
+    (r"^Narrow-CPR \(2 rules\): off · CPR width (\w+)", r"narrow-CPR off (width \1)"),
+    (r"^Narrow-CPR \(2 rules\): off · they need", "narrow-CPR off (opened inside)"),
+    (r"^Narrow-CPR: fired", "narrow-CPR fired"),
+    (r"^Narrow-CPR: waiting", "narrow-CPR waiting"),
+    (r"^CPR rejection: off · it needs", "rejection off (opened inside)"),
+    (r"^CPR rejection: fired at (\d\d:\d\d)", r"rejection fired \1"),
+    (r"^CPR rejection: off · price closed", "rejection off (CPR broken)"),
+    (r"^CPR rejection: closest call · (?:low|high) [\d,.]+ at (\d\d:\d\d), ([\d,.]+) pts", r"rejection missed by \2 pts (\1)"),
+    (r"^CPR rejection: waiting", "rejection touched, waiting"),
+    (r"^Stance: (.*?) · ", r"stance: \1"),
+]
+
+
+def _brief(rule: str) -> str:
+    for pat, rep in _BRIEF:
+        m = re.match(pat, rule)
+        if m:
+            return m.expand(rep)
+    return rule
 
 
 def ctx_with(ctx, bars):
@@ -377,7 +415,23 @@ class Engine:
         if why:
             return {"type": "none", "headline": "⏸ PAUSED · no new trades", "lines": [why] + lines, "why": detail}
         return {"type": "none", "headline": "NO TRADE · here's why" if detail else "NO TRADE · wait",
-                "lines": lines, "why": detail}
+                "lines": lines, "why": detail, "now_short": self._now_short(now) if detail else ""}
+
+    def _now_short(self, now: datetime) -> str:
+        t = now.astimezone(IST).time()
+        if t < B.FIRST_SIGNAL:
+            s = "first 15 minutes; the rules start at 09:30"
+        elif t > B.LAST_SIGNAL:
+            s = "after 14:30, no new entries; flat by 15:15"
+        else:
+            s = "rules active until 14:30"
+        note = self._expiry_note(now.astimezone(IST).date())
+        m = re.search(r"next: (.+?)\)", note)
+        if m:
+            s += f". Next tested idea: expiry straddle, {m.group(1)} (paper)"
+        elif note:
+            s += ". Expiry today: the paper straddle (09:20 entry) is the only tested idea"
+        return "Now: " + s + "."
 
     def _expiry_note(self, today: date) -> str:
         """'Expiry straddle (paper) runs today' or the next expiry day, cached per day."""
@@ -650,6 +704,32 @@ class Engine:
             self.caught_up = {i: len(b) for i, b in bars.items()}
             self.version += 1
             return sum(self.caught_up.values())
+
+    def missed_summary(self, now: datetime) -> tuple[str, str]:
+        """After a late start (a late Zerodha login, or a restart): what fired before the desk could watch.
+        Facts only, with a plain warning not to chase an entry that has passed."""
+        t = now.astimezone(IST)
+        by = {}
+        for r in reversed(self.alerts):                         # oldest first
+            if r.kind == "setup" and r.status == "missed":
+                by.setdefault(r.iid, []).append(r)
+        parts = []
+        for iid, w in self.watchers.items():
+            short = {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, w.name)
+            got = by.get(iid, [])
+            if not got:
+                parts.append(f"{short}: nothing fired")
+                continue
+            for r in got:
+                d = r.data or {}
+                at = datetime.fromisoformat(r.at).astimezone(IST)
+                side = {"long": "long (CE)", "short": "short (PE)"}.get(d.get("side"), d.get("side") or "")
+                tag = "TESTED" if d.get("validated") else "UNPROVEN"
+                ref = f" at {d['entry']:,.2f}" if d.get("entry") else ""
+                parts.append(f"{short}: {d.get('name') or d.get('setup') or 'setup'} fired at {at:%H:%M}, {side}{ref} ({tag}, missed)")
+        head = f"⏪ Before the desk started (09:15–{t:%H:%M})"
+        why = " · ".join(parts) + " · Don't chase a missed entry: the price and the timing have passed."
+        return head, why
 
     def stock(self, symbol: str, price: float, prev_close: float | None = None) -> None:
         with self.lock:
@@ -1609,10 +1689,14 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 n = await asyncio.to_thread(e.catch_up, earlier)
                 e.events = EV.for_day(now.date(), cal.is_session)
                 holder["engine"] = e
-                if n and tg:
-                    tg.notify(f"⏪ Live desk started at {datetime.now(IST):%H:%M}; it first read today's {n} earlier "
-                              "5-minute candles, so levels, stance and chart cover the whole day.",
-                              loud=False, key=f"catchup-{now.date()}")
+                if n:
+                    head, why = e.missed_summary(datetime.now(IST))
+                    e._notice(None, datetime.now(IST), "info", head, why, telegram=False,
+                              nid=f"catchup-{datetime.now(IST):%Y%m%d%H%M}", loud=False)
+                    if tg:
+                        tg.notify(f"{head}\n" + why.replace(" · ", "\n") + f"\n(The desk read today's {n} earlier "
+                                  "5-minute candles, so levels, stance and chart cover the whole day.)",
+                                  loud=False, key=f"catchup-{datetime.now(IST):%Y%m%d%H%M}")
                 start_live_feed(e, routes, load_env()["KITE_API_KEY"], load_token())
             except Exception as ex:
                 if tg:
