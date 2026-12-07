@@ -641,3 +641,64 @@ def test_momentum_mirror_for_a_gap_down_day():
             (11, 0, 25595.0, 25622.0, 25590.0, 25618.0), (11, 5, 25618.0, 25619.0, 25596.0, 25598.0)]
     ev = S.momentum_events(_bars(rows), _CPR, "NIFTY", "SHORT_BIAS")
     assert [k for k, *_ in ev] == ["nearmiss-down"] and "7.9 pts below the CPR bottom" in ev[0][1]
+
+
+def _why_watcher(e, rows, rank=55.6, label="normal"):
+    import dataclasses
+    w = e.watchers["NIFTY50"]
+    saved = (w.builder.done, w.ctx)
+    w.builder.done = [{"ts": ix, "open": r.open, "high": r.high, "low": r.low, "close": r.close}
+                      for ix, r in _bars(rows).iterrows()]
+    w.ctx = dataclasses.replace(w.ctx, cpr=_CPR(), width_pct_rank=rank, width_label=label)
+    return w, saved
+
+
+def test_no_trade_box_explains_today(day):
+    import pravin_server as S
+    e, _ = day
+    w, saved = _why_watcher(e, _today_like())
+    try:
+        b = S.why_no_trade(w, 25740.0, datetime(2026, 12, 7, 14, 40, tzinfo=IST), "next: Tue 08 Dec")
+        assert b["title"] == "NIFTY" and b["lines"][0].startswith("Price 25,740.00 · 64 pts above the CPR top 25,676")
+        assert "inside the morning range (25,688–25,789)" in b["lines"][0]
+        assert b["lines"][1].startswith("Day type · ") and "20-day average" in b["lines"][1]
+        r = " | ".join(b["rules"])
+        assert "Inside-break: off · opened above the CPR" in r and "rank 56; needs 20 or less" in r
+        assert "low 25,677.00 at 12:20, 1.1 pts short of the touch" in r
+        assert b["now"].startswith("Now · after 14:30") and "next: Tue 08 Dec" in b["tested"]
+        mid = S.why_no_trade(w, 25740.0, datetime(2026, 12, 7, 13, 0, tzinfo=IST))
+        assert "a dip that touches 25,676 and closes back above it" in mid["now"]
+    finally:
+        w.builder.done, w.ctx = saved
+
+
+def test_no_trade_box_calls_a_sideways_day(day):
+    import pravin_server as S
+    e, _ = day
+    rows = [(9, 15, 25726.9, 25789.2, 25700.0, 25760.0), (9, 20, 25760.0, 25770.0, 25700.0, 25710.0),
+            (9, 25, 25710.0, 25720.0, 25688.4, 25700.0), (9, 30, 25700.0, 25740.0, 25695.0, 25730.0),
+            (9, 35, 25730.0, 25760.0, 25720.0, 25750.0)]
+    w, saved = _why_watcher(e, rows)
+    try:
+        b = S.why_no_trade(w, 25750.0, datetime(2026, 12, 7, 9, 40, tzinfo=IST))
+        assert "Sideways: every 5-min close since 09:30" in b["lines"][1]
+    finally:
+        w.builder.done, w.ctx = saved
+
+
+def test_no_trade_card_carries_the_explanation(day):
+    e, _ = day
+    e.mode, e.events, e.alerts = "live", [], e.alerts
+    e.alerts.clear()
+    e._news_pause = None
+    w, saved = _why_watcher(e, _today_like())
+    p0 = dict(e.prices.get("NIFTY50") or {})
+    try:
+        e.prices["NIFTY50"] = {"open": 25726.9, "price": 25740.0}
+        e._exp_note = {date(2026, 12, 7): "next: Tue 08 Dec"}
+        a = e._action(datetime(2026, 12, 7, 14, 40, tzinfo=IST), [])
+        assert a["type"] == "none" and a["headline"] == "NO TRADE · here's why"
+        assert any(b["title"] == "NIFTY" and "1.1 pts short" in " ".join(b["rules"]) for b in a["why"])
+    finally:
+        w.builder.done, w.ctx = saved
+        e.prices["NIFTY50"] = p0

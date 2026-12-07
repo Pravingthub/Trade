@@ -75,6 +75,9 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .act.notice.straddle{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
 #stale{position:sticky;top:0;z-index:60;background:#b3261e;color:#fff;font-weight:700;text-align:center;padding:10px 12px;font-size:15px}
 #stale button{margin-left:10px;background:#fff;color:#b3261e;border:0;border-radius:6px;padding:4px 10px;font-weight:700}
+.why{margin:10px 0 4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:15px;line-height:1.55}
+.why .wt{font-weight:800;font-size:17px;margin-bottom:2px}.why .wr{margin-top:6px;font-weight:700;opacity:.8}
+.why ul{margin:2px 0 4px 18px;padding:0}
 .act.notice.info{border-color:var(--warn);background:linear-gradient(180deg,var(--warn-t),var(--panel) 70%)}
 @keyframes flashA{0%,100%{box-shadow:0 0 0 0 rgba(224,160,48,0),inset 0 0 0 999px rgba(224,160,48,0)}
   50%{box-shadow:0 0 0 7px rgba(224,160,48,1),0 0 34px 10px rgba(224,160,48,.6),inset 0 0 0 999px rgba(224,160,48,.22)}}
@@ -362,6 +365,13 @@ function tradeCard(a, inPop) {
       ${inPop ? `<button onclick="closePop()">Close</button>` : ""}
     </div></div>`;
 }
+function whyBlock(b) {                              // NO TRADE, explained: one block per index
+  const kv = x => { const i = x.indexOf(" · "); return i < 0 ? esc(x) : `<b>${esc(x.slice(0, i))}</b> · ${esc(x.slice(i + 3))}`; };
+  return `<div class="why"><div class="wt">${esc(b.title)}</div>
+    ${(b.lines || []).map(x => `<div>${kv(x)}</div>`).join("")}
+    ${b.rules ? `<div class="wr">Why each rule is quiet</div><ul>${b.rules.map(x => `<li>${kv(x.replace(": ", " · "))}</li>`).join("")}</ul>` : ""}
+    ${b.now ? `<div>${kv(b.now)}</div>` : ""}${b.tested ? `<div class="muted">${kv(b.tested)}</div>` : ""}</div>`;
+}
 function action() {
   const a = testAction() || S.action || { type: "closed", headline: "", lines: [] }, el = $("action");
   el.className = "card c12 act " + a.type;
@@ -392,6 +402,7 @@ function action() {
     }
   } else {
     el.innerHTML = `<div class="pb"><div class="big" style="font-size:20px">${a.type === "none" ? "⏸ " : ""}${esc(a.headline)}</div>
+      ${(a.why || []).map(whyBlock).join("")}
       <div class="muted">${(a.lines || []).map(esc).join("<br>")}</div></div>`;
     if (!$("pop").hidden) closePop();
     if (alarmOn) stopAlarm();

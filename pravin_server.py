@@ -140,6 +140,124 @@ def momentum_events(bars: pd.DataFrame, cpr, short: str, stance: str = "") -> li
     return out
 
 
+def _hm(ts) -> str:
+    return pd.Timestamp(ts).tz_convert(IST).strftime("%H:%M") if pd.Timestamp(ts).tz is not None else pd.Timestamp(ts).strftime("%H:%M")
+
+
+def why_no_trade(w, px: float | None, now: datetime, expiry_note: str = "") -> dict:
+    """The NO TRADE box, explained from the desk's own numbers: where price is, what kind of day it is,
+    why each tested rule is quiet, and what could still happen. Facts only; no advice the tests don't back."""
+    short = {"NIFTY 50": "NIFTY", "NIFTY BANK": "BANKNIFTY"}.get(w.name, w.name)
+    bars = w.builder.frame()
+    ctx, c = w.ctx, w.ctx.cpr
+    if px is None or len(bars) == 0:
+        return {"title": short, "lines": ["Waiting for the first 5-minute candle (the rules start at 09:30)."]}
+    t = now.astimezone(IST).time()
+    o, h, lo, cl = (bars[x].astype(float).values for x in ("open", "high", "low", "close"))
+    idx = bars.index
+    day_open = o[0]
+    side = "above" if day_open > c.top else "below" if day_open < c.bottom else "inside"
+    lines = []
+
+    # where price is
+    if px > c.top:
+        where = f"{px - c.top:,.0f} pts above the CPR top {c.top:,.0f}"
+    elif px < c.bottom:
+        where = f"{c.bottom - px:,.0f} pts below the CPR bottom {c.bottom:,.0f}"
+    else:
+        where = f"inside the CPR ({c.bottom:,.0f}–{c.top:,.0f})"
+    orh = orl = None
+    if len(bars) >= 3:
+        orh, orl = B._opening_range(bars)
+        rng = ("inside" if orl <= px <= orh else "above" if px > orh else "below") + f" the morning range ({orl:,.0f}–{orh:,.0f})"
+        where += " · " + rng
+    lines.append(f"Price {px:,.2f} · {where}")
+
+    # day type
+    db = w.daily_before.tail(20)
+    avg = float((db["high"] - db["low"]).mean()) if len(db) else 0.0
+    day_rng = float(h.max() - lo.min())
+    if orh is not None and avg > 0:
+        after = [k for k in range(len(bars)) if idx[k].tz_convert(IST).time() >= B.FIRST_SIGNAL] \
+            if idx.tz is not None else [k for k in range(len(bars)) if idx[k].time() >= B.FIRST_SIGNAL]
+        held = all(orl <= cl[k] <= orh for k in after)
+        share = day_rng / avg * 100
+        if held:
+            kind = "Sideways: every 5-min close since 09:30 has stayed inside the first-15-minute range"
+        elif share >= 80 and (px > orh or px < orl):
+            kind = f"Trending {'up' if px > orh else 'down'}: price has left the morning range"
+        else:
+            kind = "Mixed: price has poked out of the morning range but not run"
+        lines.append(f"Day type · {kind}. Range so far {day_rng:,.0f} pts vs 20-day average {avg:,.0f} ({share:,.0f}%).")
+
+    # each rule
+    rules = []
+    if side != "inside":
+        rules.append(f"Inside-break: off · opened {side} the CPR ({day_open:,.2f}), not inside it")
+    else:
+        s = B.find_inside_breakout(ctx_with(ctx, bars), B.get_strategy("CPR-INSIDE-BREAK").params)
+        rules.append(f"Inside-break: fired at {_hm(idx[s.signal_bar])} (see Alerts)" if s else
+                     f"Inside-break: waiting · needs a 5-min close above {c.top:,.0f} or below {c.bottom:,.0f}")
+    rank = ctx.width_pct_rank
+    if rank is None or rank > 30:
+        rules.append(f"Narrow-CPR (2 rules): off · CPR width {ctx.width_label}"
+                     + (f" (rank {rank:,.0f}; needs 20 or less)" if rank is not None else ""))
+    elif side == "inside":
+        rules.append("Narrow-CPR (2 rules): off · they need an open outside the CPR")
+    else:
+        fired = [x for x in ("CPR-NARROW-OPEN", "CPR-NARROW-WEEKLY")
+                 if B.get_strategy(x).find(ctx_with(ctx, bars), B.get_strategy(x).params)]
+        lvl = max(c.top, orh or c.top) if side == "above" else min(c.bottom, orl or c.bottom)
+        rules.append("Narrow-CPR: fired (see Alerts)" if fired else
+                     f"Narrow-CPR: waiting · needs a 5-min close {'above' if side == 'above' else 'below'} {lvl:,.0f}")
+    if side == "inside":
+        rules.append("CPR rejection: off · it needs an open outside the CPR")
+    else:
+        s = B.find_cpr_rejection(ctx_with(ctx, bars), B.get_strategy("CPR-REJECTION").params)
+        if s:
+            rules.append(f"CPR rejection: fired at {_hm(idx[s.signal_bar])} (see Alerts)")
+        elif side == "above" and (cl < c.bottom).any():
+            rules.append("CPR rejection: off · price closed below the whole CPR, so the test failed")
+        elif side == "below" and (cl > c.top).any():
+            rules.append("CPR rejection: off · price closed above the whole CPR, so the test failed")
+        elif side == "above":
+            j = int(lo.argmin())
+            gap = lo[j] - c.top
+            rules.append(f"CPR rejection: closest call · low {lo[j]:,.2f} at {_hm(idx[j])}, {gap:,.1f} pts short of the touch"
+                         if gap > 0 else f"CPR rejection: waiting · touched; needs a 5-min close back above {c.top:,.0f}")
+        else:
+            j = int(h.argmax())
+            gap = c.bottom - h[j]
+            rules.append(f"CPR rejection: closest call · high {h[j]:,.2f} at {_hm(idx[j])}, {gap:,.1f} pts short of the touch"
+                         if gap > 0 else f"CPR rejection: waiting · touched; needs a 5-min close back below {c.bottom:,.0f}")
+    st = getattr(w.stance, "stance", "")
+    if st in ("STAND_ASIDE", "DONE_FOR_DAY"):
+        rules.append("Stance: " + ("stand aside" if st == "STAND_ASIDE" else "done for the day")
+                     + " · no rule can alert until that changes")
+
+    # now
+    if t < B.FIRST_SIGNAL:
+        now_line = "Now · first 15 minutes: the rules start at 09:30."
+    elif t > B.LAST_SIGNAL:
+        now_line = "Now · after 14:30: no new entries. Manage or exit anything open by 15:15."
+    else:
+        waits = [r.split(" · ", 1)[1] for r in rules if ": waiting · " in r]
+        if any(r.startswith("CPR rejection: closest call") for r in rules):
+            waits.append(f"a dip that touches {c.top:,.0f} and closes back above it (long)" if side == "above"
+                         else f"a rally that touches {c.bottom:,.0f} and closes back below it (short)")
+        now_line = ("Now · watching for: " + "; or ".join(waits) + ".") if waits else \
+            "Now · no tested rule can fire again today. Amber alerts still flag near-misses and range breaks."
+    tested = "Tested for today · nothing intraday has passed the tests"
+    if expiry_note:
+        tested += f". {expiry_note}"
+    return {"title": short, "lines": lines, "rules": rules, "now": now_line, "tested": tested + "."}
+
+
+def ctx_with(ctx, bars):
+    return B.SessionContext(ctx.day, bars, ctx.prev, ctx.cpr, ctx.pivots, ctx.width_label, ctx.width_pct_rank,
+                            ctx.weekly_cpr, ctx.regime)
+
+
 # ==================================================================== engine
 @dataclass
 class AlertRec:
@@ -253,9 +371,41 @@ class Engine:
         import pravin_events as EV
         lines += ["📅 " + EV.line(ev) for ev in (getattr(self, "events", None) or [])]
         why = self._paused(now) if self.mode == "live" else None
+        detail = self._why_blocks(now)
+        if detail:                                    # the blocks replace the one-line stance summary
+            lines = [x for x in lines if x.startswith("📅")]
         if why:
-            return {"type": "none", "headline": "⏸ PAUSED · no new trades", "lines": [why] + lines}
-        return {"type": "none", "headline": "NO TRADE · wait", "lines": lines}
+            return {"type": "none", "headline": "⏸ PAUSED · no new trades", "lines": [why] + lines, "why": detail}
+        return {"type": "none", "headline": "NO TRADE · here's why" if detail else "NO TRADE · wait",
+                "lines": lines, "why": detail}
+
+    def _expiry_note(self, today: date) -> str:
+        """'Expiry straddle (paper) runs today' or the next expiry day, cached per day."""
+        cache = self.__dict__.setdefault("_exp_note", {})
+        if today not in cache:
+            try:
+                import pravin_straddle as SD
+                from pravin_schedule import trading_calendar
+                cal = trading_calendar()
+                nxt = next(today + timedelta(days=k) for k in range(0, 15) if SD.is_expiry(cal, today + timedelta(days=k)))
+                cache[today] = ("NIFTY expiry today: the paper expiry straddle (09:20 entry) is the only tested idea"
+                                if nxt == today else f"The paper expiry straddle runs on expiry days only (next: {nxt:%a %d %b})")
+            except Exception:
+                cache[today] = ""
+        return cache[today]
+
+    def _why_blocks(self, now: datetime) -> list[dict]:
+        if self.mode != "live":
+            return []
+        out = []
+        for iid, w in self.watchers.items():
+            try:
+                px = (self.prices.get(iid) or {}).get("price")
+                note = self._expiry_note(now.astimezone(IST).date()) if iid == "NIFTY50" else ""
+                out.append(why_no_trade(w, px, now, note))
+            except Exception as e:                                    # an explanation must never break the desk
+                print("why_no_trade failed:", e)
+        return out
 
     NOTICE_FOR_S = 180                                 # a "don't take it" / "exit now" card stays up this long
     INFO_FOR_S = 120                                   # an "information only" card stays up this long
