@@ -73,6 +73,8 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .overlay .card.flash-r{animation:pop .25s ease-out,flashR .9s ease-in-out .25s infinite}
 @media (prefers-reduced-motion:reduce){.flash-g,.flash-r{animation-duration:1.6s}}
 .act.notice.straddle{border-color:var(--bull);background:linear-gradient(180deg,var(--bull-t),var(--panel) 70%)}
+#stale{position:sticky;top:0;z-index:60;background:#b3261e;color:#fff;font-weight:700;text-align:center;padding:10px 12px;font-size:15px}
+#stale button{margin-left:10px;background:#fff;color:#b3261e;border:0;border-radius:6px;padding:4px 10px;font-weight:700}
 .act.notice.info{border-color:var(--warn);background:linear-gradient(180deg,var(--warn-t),var(--panel) 70%)}
 @keyframes flashA{0%,100%{box-shadow:0 0 0 0 rgba(224,160,48,0),inset 0 0 0 999px rgba(224,160,48,0)}
   50%{box-shadow:0 0 0 7px rgba(224,160,48,1),0 0 34px 10px rgba(224,160,48,.6),inset 0 0 0 999px rgba(224,160,48,.22)}}
@@ -125,6 +127,7 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
 </style>
 </head>
 <body>
+<div id="stale" hidden>⚠️ Desk not updating since <span id="staleAt"></span>. Reconnecting… don't act on this screen. <button onclick="location.reload()">Reload now</button></div>
 <header>
   <span class="brand">VRIDDHI</span>
   <span class="badge IDLE" id="mode">CONNECTING</span>
@@ -551,11 +554,28 @@ function tickAge() {
   const age = S.tick_age_s;
   if (S.mode === "live" && age != null && age > 90) conn(false, `no ticks for ${Math.round(age)} s`);
 }
+// Frozen-desk guard: the server pushes every second. No update for 10 s = the picture is old.
+const STALE_S = 10, RELOAD_S = 45;
+let ws = null, lastAt = 0;
+function staleCheck() {
+  if (!lastAt) return;
+  const gap = (Date.now() - lastAt) / 1000;
+  $("stale").hidden = gap < STALE_S;
+  if (gap < STALE_S) return;
+  $("staleAt").textContent = new Date(lastAt).toLocaleTimeString("en-IN", { hour12: false });
+  conn(false, `no update for ${Math.round(gap)} s`);
+  if (ws && ws.readyState === 1) ws.close();            // a hung socket: force a fresh connection
+  if (gap >= RELOAD_S && document.visibilityState === "visible") location.reload();
+}
+setInterval(staleCheck, 2000);
+document.addEventListener("visibilitychange", () => {  // back from sleep or another tab: never show an old picture
+  if (document.visibilityState === "visible" && lastAt && (Date.now() - lastAt) / 1000 >= STALE_S) location.reload();
+});
 function connect() {
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
-  ws.onmessage = ev => { S = JSON.parse(ev.data); lastMsg++; conn(true, S.mode === "review" ? "connected · market closed" : S.mode === "idle" ? "connected" : "updating every second"); render(); tickAge(); };
-  ws.onclose = () => { conn(false, "reconnecting…"); setTimeout(connect, 2000); };
-  ws.onerror = () => ws.close();
+  const sock = ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  sock.onmessage = ev => { if (sock !== ws) return; S = JSON.parse(ev.data); lastMsg++; lastAt = Date.now(); $("stale").hidden = true; conn(true, S.mode === "review" ? "connected · market closed" : S.mode === "idle" ? "connected" : "updating every second"); render(); tickAge(); };
+  sock.onclose = () => { if (sock !== ws) return; conn(false, "reconnecting…"); setTimeout(connect, 2000); };
+  sock.onerror = () => sock.close();
 }
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 connect();

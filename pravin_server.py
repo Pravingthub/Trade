@@ -85,6 +85,61 @@ def fake_depth_tick(ts: datetime, price: float, volume: float, prev_price: float
             "total_buy_quantity": 1000 if up else 800, "total_sell_quantity": 800 if up else 1000}
 
 
+MOM_NEAR_PCT = 0.05          # a "near miss" of the CPR: within 0.05% (NIFTY ~13 pts) without touching
+
+
+def momentum_events(bars: pd.DataFrame, cpr, short: str, stance: str = "") -> list[tuple[str, str, str]]:
+    """Information-only moves the tested rules ignore, judged on the candle that just finished:
+    a bounce that stopped just short of the CPR (CPR-REJECTION needs a touch), and the first
+    5-minute close beyond the opening range. Returns [(key, headline, why)]; not trade signals."""
+    if bars is None or len(bars) < 4:
+        return []
+    idx = bars.index.tz_convert(IST) if bars.index.tz is not None else bars.index
+    t = [x.time() for x in idx]
+    k = len(bars) - 1
+    if not (B.FIRST_SIGNAL <= t[k] <= B.LAST_SIGNAL):
+        return []
+    o, h, lo, c = (bars[x].astype(float).values for x in ("open", "high", "low", "close"))
+    day_open = o[0]
+    lean = {"LONG_BIAS": "leaning long", "SHORT_BIAS": "leaning short", "NEUTRAL": "no bias",
+            "STAND_ASIDE": "stand aside", "DONE_FOR_DAY": "done for the day"}.get(stance, "")
+    tail = (f" · Desk stance: {lean}" if lean else "") + " · No tested rule covers this: watch only, any trade is your own call."
+    out = []
+
+    if day_open > cpr.top:                                         # opened above: did a dip stop just short?
+        m = lo[: k + 1].min()
+        j = int(lo[: k + 1].argmin())
+        near = cpr.top * (1 + MOM_NEAR_PCT / 100)
+        first = k - j <= 3 and all(c[i] <= o[i] for i in range(j + 1, k))      # the first green candle after the low
+        if cpr.top < m <= near and first and c[k] > o[k] and c[k] > cpr.top:
+            out.append(("nearmiss-up", f"ℹ️ INFORMATION ONLY: {short} bounced {m - cpr.top:,.1f} pts above the CPR top",
+                        f"Low {m:,.2f} at {idx[j]:%H:%M} stopped {m - cpr.top:,.1f} pts short of the CPR top {cpr.top:,.2f} "
+                        f"(the tested CPR-REJECTION needs a touch). This candle closed green at {c[k]:,.2f}, "
+                        f"{c[k] - m:,.0f} pts off the low." + tail))
+    elif day_open < cpr.bottom:                                    # opened below: did a rally stop just short?
+        m = h[: k + 1].max()
+        j = int(h[: k + 1].argmax())
+        near = cpr.bottom * (1 - MOM_NEAR_PCT / 100)
+        first = k - j <= 3 and all(c[i] >= o[i] for i in range(j + 1, k))      # the first red candle after the high
+        if near <= m < cpr.bottom and first and c[k] < o[k] and c[k] < cpr.bottom:
+            out.append(("nearmiss-down", f"ℹ️ INFORMATION ONLY: {short} turned {cpr.bottom - m:,.1f} pts below the CPR bottom",
+                        f"High {m:,.2f} at {idx[j]:%H:%M} stopped {cpr.bottom - m:,.1f} pts short of the CPR bottom {cpr.bottom:,.2f} "
+                        f"(the tested CPR-REJECTION needs a touch). This candle closed red at {c[k]:,.2f}, "
+                        f"{m - c[k]:,.0f} pts off the high." + tail))
+
+    orh, orl = B._opening_range(bars)
+    after = [i for i in range(k) if t[i] >= B.FIRST_SIGNAL]        # earlier candles in the signal window
+    if c[k] > orh and all(c[i] <= orh for i in after):
+        out.append(("orbreak-up", f"ℹ️ INFORMATION ONLY: {short} broke above the opening-range high {orh:,.0f}",
+                    f"5-minute close {c[k]:,.2f}, {c[k] - orh:,.0f} pts above the first-15-minute high {orh:,.2f}; "
+                    f"{c[k] - lo[: k + 1].min():,.0f} pts off the day's low." + tail))
+    if c[k] < orl and all(c[i] >= orl for i in after):
+        out.append(("orbreak-down", f"ℹ️ INFORMATION ONLY: {short} broke below the opening-range low {orl:,.0f}",
+                    f"5-minute close {c[k]:,.2f}, {orl - c[k]:,.0f} pts below the first-15-minute low {orl:,.2f}; "
+                    f"{h[: k + 1].max() - c[k]:,.0f} pts off the day's high." + tail))
+    return out
+
+
 # ==================================================================== engine
 @dataclass
 class AlertRec:
@@ -150,6 +205,7 @@ class Engine:
                     out.append(self._alert(w, Alert(f"driver-{iid}-{k}-{ts:%H%M}", "driver", text, ts)))
             if self.mode == "live" and not self.catching_up:
                 self._approach(w, iid, ts, px)
+                self._momentum(w, iid, ts)
             self.version += 1
             return out
 
@@ -206,6 +262,26 @@ class Engine:
     NEAR_PCT, AWAY_PCT = 0.03, 0.15                    # "near" a level: within 0.03% (NIFTY ~8 pts); re-armed beyond 0.15%
     INFO_COOLDOWN_MIN, INFO_MAX_PER_DAY = 30, 8        # per level / per index
     INFO_FROM, INFO_UNTIL = time(9, 30), time(15, 0)
+
+    def _momentum(self, w: Watcher, iid: str, ts: datetime) -> None:
+        """INFORMATION ONLY, once per finished 5-minute candle: a CPR near-miss bounce, or an opening-range break."""
+        n = len(getattr(w.builder, "done", []) or [])
+        seen = self.__dict__.setdefault("_mom_bars", {})
+        if n == 0 or seen.get(iid) == n:
+            return
+        seen[iid] = n
+        cpr = getattr(getattr(w, "ctx", None), "cpr", None)
+        if cpr is None:
+            return
+        short = {"NIFTY50": "NIFTY", "BANKNIFTY": "BANKNIFTY"}.get(iid, w.name)
+        fired = self.__dict__.setdefault("_mom_fired", set())
+        stance = getattr(getattr(w, "stance", None), "stance", "")
+        for key, headline, why in momentum_events(w.builder.frame(), cpr, short, stance):
+            k = (iid, ts.astimezone(IST).date(), key)
+            if k in fired:
+                continue
+            fired.add(k)
+            self._notice(None, ts, "info", headline, why, nid=f"mom-{iid}-{key}-{ts:%Y%m%d%H%M}", loud=False)
 
     def _approach(self, w: Watcher, iid: str, ts: datetime, px: float) -> None:
         """INFORMATION ONLY: price is about to test a key level (CPR, PDH/PDL, R1/S1, OI walls). Not a trade."""

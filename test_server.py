@@ -1,10 +1,11 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 import pravin_server as PS
 from pravin_live import Alert
+import pandas as pd
 from pravin_quant import IST
 
 
@@ -557,3 +558,86 @@ def test_information_never_hides_a_trade_card(day):
     _live_idea(e, "trade-first", t0)
     e._notice(None, t0 + timedelta(seconds=30), "info", "ℹ️ INFORMATION ONLY: x", "y", loud=False)
     assert e._action(t0 + timedelta(seconds=40), [])["type"] == "trade"
+
+
+def _bars(rows, day=date(2026, 12, 7)):
+    """rows: (hh, mm, open, high, low, close) -> a 5-minute frame like the live builder's."""
+    idx = pd.DatetimeIndex([datetime.combine(day, time(hh, mm), tzinfo=IST) for hh, mm, *_ in rows])
+    return pd.DataFrame([r[2:] for r in rows], index=idx, columns=["open", "high", "low", "close"])
+
+
+class _CPR:
+    top, bottom, pivot = 25675.90, 25629.90, 25652.90
+
+
+def _today_like():
+    """7 Dec: open 25,726.90 above the CPR, opening range 25,688-25,789, low 25,677 at 12:20, then a green candle."""
+    return [(9, 15, 25726.9, 25789.2, 25700.0, 25760.0), (9, 20, 25760.0, 25770.0, 25700.0, 25710.0),
+            (9, 25, 25710.0, 25720.0, 25688.4, 25700.0), (9, 30, 25700.0, 25740.0, 25695.0, 25730.0),
+            (12, 15, 25700.0, 25705.0, 25685.0, 25690.0), (12, 20, 25690.0, 25692.0, 25677.0, 25684.0),
+            (12, 25, 25684.0, 25712.0, 25683.0, 25708.0)]
+
+
+def test_momentum_flags_a_cpr_near_miss_bounce():
+    import pravin_server as S
+    ev = S.momentum_events(_bars(_today_like()), _CPR, "NIFTY", "LONG_BIAS")
+    assert [k for k, *_ in ev] == ["nearmiss-up"]
+    _, head, why = ev[0]
+    assert head == "ℹ️ INFORMATION ONLY: NIFTY bounced 1.1 pts above the CPR top"
+    assert "Low 25,677.00 at 12:20" in why and "needs a touch" in why and "leaning long" in why and "watch only" in why
+
+
+def test_momentum_quiet_when_the_rule_itself_fires_or_far_away():
+    import pravin_server as S
+    touched = _today_like()
+    touched[5] = (12, 20, 25690.0, 25692.0, 25670.0, 25684.0)                  # a real touch: the tested rule handles it
+    assert S.momentum_events(_bars(touched), _CPR, "NIFTY") == []
+    far = _today_like()
+    far[5] = (12, 20, 25690.0, 25692.0, 25690.0, 25691.0)                      # 14 pts away: not a near miss
+    far[4] = (12, 15, 25700.0, 25705.0, 25695.0, 25696.0)
+    far[6] = (12, 25, 25691.0, 25712.0, 25690.5, 25708.0)
+    assert S.momentum_events(_bars(far), _CPR, "NIFTY") == []
+    red = _today_like()
+    red[6] = (12, 25, 25690.0, 25692.0, 25680.0, 25682.0)                      # no green candle yet
+    assert S.momentum_events(_bars(red), _CPR, "NIFTY") == []
+
+
+def test_momentum_flags_the_first_opening_range_break_once():
+    import pravin_server as S
+    rows = _today_like() + [(12, 30, 25708.0, 25795.0, 25705.0, 25792.0)]
+    ev = S.momentum_events(_bars(rows), _CPR, "NIFTY")
+    assert [k for k, *_ in ev] == ["orbreak-up"] and "broke above the opening-range high 25,789" in ev[0][1]
+    rows.append((12, 35, 25792.0, 25800.0, 25790.0, 25798.0))                 # second close above: no repeat
+    assert S.momentum_events(_bars(rows), _CPR, "NIFTY") == []
+
+
+def test_momentum_reaches_the_desk_once_as_amber_information(day):
+    e, _ = day
+    sent = []
+    e.tg = type("T", (), {"notify": lambda self, text, **k: sent.append((text, k.get("loud"))) or "sent"})()
+    e.mode, e.catching_up, e.events = "live", False, []
+    e.alerts.clear()
+    e._mom_bars, e._mom_fired = {}, set()
+    w = e.watchers["NIFTY50"]
+    saved = (w.builder.done, w.ctx)
+    try:
+        w.builder.done = [{"ts": ix, "open": r.open, "high": r.high, "low": r.low, "close": r.close}
+                          for ix, r in _bars(_today_like()).iterrows()]
+        w.ctx = type("C", (), {"cpr": _CPR})()
+        t = datetime(2026, 12, 7, 12, 30, 2, tzinfo=IST)
+        e._momentum(w, "NIFTY50", t)
+        e._momentum(w, "NIFTY50", t + timedelta(seconds=1))                    # same candle: nothing new
+        assert len(sent) == 1 and sent[0][1] is False and "bounced 1.1 pts" in sent[0][0]
+        a = e._action(t + timedelta(seconds=3), [])
+        assert a["type"] == "notice" and a["style"] == "info"
+    finally:
+        w.builder.done, w.ctx = saved
+
+
+def test_momentum_mirror_for_a_gap_down_day():
+    import pravin_server as S
+    rows = [(9, 15, 25600.0, 25610.0, 25540.0, 25560.0), (9, 20, 25560.0, 25590.0, 25550.0, 25580.0),
+            (9, 25, 25580.0, 25600.0, 25570.0, 25590.0), (9, 30, 25590.0, 25600.0, 25580.0, 25595.0),
+            (11, 0, 25595.0, 25622.0, 25590.0, 25618.0), (11, 5, 25618.0, 25619.0, 25596.0, 25598.0)]
+    ev = S.momentum_events(_bars(rows), _CPR, "NIFTY", "SHORT_BIAS")
+    assert [k for k, *_ in ev] == ["nearmiss-down"] and "7.9 pts below the CPR bottom" in ev[0][1]
