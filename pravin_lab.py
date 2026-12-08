@@ -623,5 +623,6 @@ def find_rej_r1s1(ctx, p):
 
 H1 = B.Strategy("H1-R1S1", "1.0", "R1/S1 rejection (hypothesis H1, paper only)",
                 "Pre-registered 8 Dec 2026 from experiment 1; on paper until its holdout and live record say otherwise.",
-                find_rej_r1s1, {"exit": "close", "rr": 10.0, "only": ["BANKNIFTY"], "ignore_stance": True})
+                find_rej_r1s1, {"exit": "close", "rr": 10.0, "only": ["BANKNIFTY"], "ignore_stance": True,
+                                "cpr_mid_only": True})   # H1A (every day) rejected on its holdout, 8 Dec 2026
 HYPOTHESES = [H1]

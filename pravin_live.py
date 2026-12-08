@@ -205,6 +205,8 @@ class Watcher:
             ok = s.id in self.validated
             if not ok and not self.show_unvalidated:
                 continue
+            if s in hyp and s.params.get("cpr_mid_only") and not h1_mid(self.ctx.width_pct_rank)[0]:
+                continue                                   # H1A was rejected on its holdout; only H1B days are shown
             setup = s.find(ctx, s.params)
             if not setup or setup.signal_bar != len(bars) - 1:
                 continue                                   # only alert on the bar that just confirmed
@@ -229,7 +231,8 @@ class Watcher:
             if not gs["can_recommend"]:
                 lines.insert(0, "RISK GUARD: no new trades (" + "; ".join(gs["reasons"]) + ").")
             if s in hyp:
-                lines.insert(0, "PAPER HYPOTHESIS H1 (pre-registered 8 Dec 2026): being tested on unseen and live days; "
+                lines.insert(0, "PAPER HYPOTHESIS H1B (pre-registered 8 Dec 2026; holdout +0.24R over 57 trades, not yet "
+                                "beyond luck): index/futures signal, not an option buy; "
                                 f"CPR width rank today {self.ctx.width_pct_rank:.0f} ({h1_band(self.ctx.width_pct_rank)}).")
             elif not ok:
                 lines.insert(0, "NOT VALIDATED (information only).")
@@ -252,7 +255,7 @@ class Watcher:
 
 
 # ====================================================================== runner (Kite WebSocket)
-def h1_band(rank) -> str:
+def h1_mid(rank) -> tuple[bool, str]:
     """Hypothesis H1B's condition: CPR width in the middle third (thresholds from experiment 1's discovery years)."""
     try:
         import json as _j
@@ -261,8 +264,13 @@ def h1_band(rank) -> str:
     except Exception:
         lo, hi = 100 / 3, 200 / 3
     if rank is None:
-        return "width unknown"
-    return f"H1B condition {'met' if lo < rank <= hi else 'not met'}: mid band {lo:.0f}-{hi:.0f}"
+        return False, "width unknown"
+    ok = lo < rank <= hi
+    return ok, f"H1B condition {'met' if ok else 'not met'}: mid band {lo:.0f}-{hi:.0f}"
+
+
+def h1_band(rank) -> str:
+    return h1_mid(rank)[1]
 
 
 def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Callable, paper: bool = False, tg=None):
