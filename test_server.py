@@ -736,3 +736,26 @@ def test_compact_no_trade_lines(day):
             "Now: after 14:30, no new entries; flat by 15:15. Next tested idea: expiry straddle, Tue 08 Dec (paper).")
     finally:
         w.builder.done, w.ctx = saved
+
+
+def test_stance_weakening_after_a_close_below_the_opening_range(day):
+    import pravin_server as S
+    e, _ = day
+    w, saved = _why_watcher(e, _today_like())           # 12:20 closed 25,684, below the opening-range low 25,688.40
+    st0 = w.stance.stance
+    try:
+        w.stance.stance = "LONG_BIAS"
+        rows = _today_like()[:6]                         # last finished candle: 12:20, close 25,684
+        w.builder.done = [{"ts": ix, "open": r.open, "high": r.high, "low": r.low, "close": r.close}
+                          for ix, r in _bars(rows).iterrows()]
+        msg = S.stance_weakening(w)
+        assert msg.startswith("Weakening: the 12:20 candle closed at 25,684.00, below the opening-range low 25,688.40")
+        assert "closes back above 25,688" in msg
+        w.builder.done = [{"ts": ix, "open": r.open, "high": r.high, "low": r.low, "close": r.close}
+                          for ix, r in _bars(_today_like()).iterrows()]   # 12:25 closed back above: no warning
+        assert S.stance_weakening(w) == ""
+        w.stance.stance = "NEUTRAL"
+        assert S.stance_weakening(w) == ""
+    finally:
+        w.stance.stance = st0
+        w.builder.done, w.ctx = saved

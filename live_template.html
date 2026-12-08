@@ -79,6 +79,7 @@ main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px
 .why .wt{font-weight:800;font-size:17px;margin-bottom:2px}.why .wr{margin-top:6px;font-weight:700;opacity:.8}
 .why.compact{font-size:15px}.why .sp{height:6px}
 .whyt{display:inline-block;margin:2px 0 6px;color:var(--accent,#6ea8fe);cursor:pointer;font-weight:700;font-size:14px}
+.weak{color:#f5a524}.weakp{color:#f5a524;font-weight:600}
 .why ul{margin:2px 0 4px 18px;padding:0}
 .act.notice.info{border-color:var(--warn);background:linear-gradient(180deg,var(--warn-t),var(--panel) 70%)}
 @keyframes flashA{0%,100%{box-shadow:0 0 0 0 rgba(224,160,48,0),inset 0 0 0 999px rgba(224,160,48,0)}
@@ -455,7 +456,7 @@ function tiles() {
       <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(i.name)}</b>${vs}</div>
       <div class="px num ${d > 0 ? "up" : d < 0 ? "dn" : ""}">${f(i.price)}</div>
       <div class="num ${cls}">${i.change == null ? "waiting for the first tick" : `${i.change >= 0 ? "+" : ""}${f(i.change)} (${i.change_pct >= 0 ? "+" : ""}${f(i.change_pct)}%)`}</div>
-      <div class="meta">CPR ${f(i.cpr_bottom)}–${f(i.cpr_top)} · stance <b>${esc(i.stance.replace(/_/g, " "))}</b>${i.stale ? ' · <span class="bear">FEED STALE</span>' : ""}</div>
+      <div class="meta">CPR ${f(i.cpr_bottom)}–${f(i.cpr_top)} · stance <b>${esc(i.stance.replace(/_/g, " "))}</b>${i.stance_weak ? ' <b class="weak">· WEAKENING</b>' : ""}${i.stale ? ' · <span class="bear">FEED STALE</span>' : ""}</div>
     </div></section>`;
   }).join("");
   (S.instruments || []).forEach(i => { if (i.price != null) lastPx[i.iid] = i.price; });
@@ -467,14 +468,14 @@ function pick(iid) { sel = iid; try { localStorage.setItem("vr-sel", iid); } cat
 function now() {
   const i = cur(); if (!i) { $("now").innerHTML = '<p class="empty">No instruments yet.</p>'; return; }
   $("nowh").textContent = "Now · " + i.name;
-  const st = i.stance, sc = st === "LONG_BIAS" ? "t-bull" : st === "SHORT_BIAS" ? "t-bear" : st === "NEUTRAL" ? "t-n" : "t-warn";
-  $("stance").className = "tag " + sc; $("stance").textContent = st.replace(/_/g, " ");
+  const st = i.stance, sc = i.stance_weak ? "t-warn" : st === "LONG_BIAS" ? "t-bull" : st === "SHORT_BIAS" ? "t-bear" : st === "NEUTRAL" ? "t-n" : "t-warn";
+  $("stance").className = "tag " + sc; $("stance").textContent = st.replace(/_/g, " ") + (i.stance_weak ? " · WEAKENING" : "");
   const p = i.price;
   const rows = [...i.levels];
   if (p != null) rows.push({ name: "PRICE NOW", price: p, now: true });
   rows.sort((a, b) => b.price - a.price);
   const near = rows.filter(r => r.now || p == null || Math.abs(r.price - p) <= Math.max(...i.levels.map(l => Math.abs(l.price - p))) );
-  $("now").innerHTML = `<p style="margin:0 0 8px">${esc(i.stance_reason)}</p>${i.stance_cap ? `<p class="read warn" style="font-size:12px">${esc(i.stance_cap)}</p>` : ""}<div class="ladder">` + near.map(r => {
+  $("now").innerHTML = `<p style="margin:0 0 8px">${esc(i.stance_reason)}</p>${i.stance_weak ? `<p class="read weakp" style="margin:0 0 8px">⚠️ ${esc(i.stance_weak)}</p>` : ""}${i.stance_cap ? `<p class="read warn" style="font-size:12px">${esc(i.stance_cap)}</p>` : ""}<div class="ladder">` + near.map(r => {
     const cls = r.now ? "now" : r.name.startsWith("CPR") ? "cpr" : (p != null && r.price > p) ? "res" : "sup";
     const dist = r.now || p == null ? "" : `${r.price - p >= 0 ? "+" : ""}${f(r.price - p, 0)} pts`;
     return `<div class="lv ${cls}"><span>${esc(r.name)}</span><span class="num">${f(r.price)}</span><span class="num muted">${dist}</span></div>`;

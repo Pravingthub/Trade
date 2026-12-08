@@ -291,6 +291,34 @@ def _brief(rule: str) -> str:
     return rule
 
 
+def stance_weakening(w) -> str:
+    """'' or why a LONG (SHORT) bias is weakening: the last finished 5-minute candle closed below (above)
+    the opening range. The CPR stance itself is unchanged (it is what was tested); this only warns."""
+    st = getattr(w.stance, "stance", "")
+    if st not in ("LONG_BIAS", "SHORT_BIAS"):
+        return ""
+    try:
+        bars = w.builder.frame()
+    except Exception:
+        return ""
+    if len(bars) < 4:
+        return ""
+    idx = bars.index.tz_convert(IST) if bars.index.tz is not None else bars.index
+    if idx[-1].time() < B.FIRST_SIGNAL:
+        return ""
+    orh, orl = B._opening_range(bars)
+    c = float(bars["close"].iloc[-1])
+    if st == "LONG_BIAS" and c < orl:
+        hi = float(bars["high"].max())
+        return (f"Weakening: the {idx[-1]:%H:%M} candle closed at {c:,.2f}, below the opening-range low {orl:,.2f}, "
+                f"{hi - c:,.0f} pts off the day's high. Long ideas are riskier until it closes back above {orl:,.0f}.")
+    if st == "SHORT_BIAS" and c > orh:
+        lo = float(bars["low"].min())
+        return (f"Weakening: the {idx[-1]:%H:%M} candle closed at {c:,.2f}, above the opening-range high {orh:,.2f}, "
+                f"{c - lo:,.0f} pts off the day's low. Short ideas are riskier until it closes back below {orh:,.0f}.")
+    return ""
+
+
 def ctx_with(ctx, bars):
     return B.SessionContext(ctx.day, bars, ctx.prev, ctx.cpr, ctx.pivots, ctx.width_label, ctx.width_pct_rank,
                             ctx.weekly_cpr, ctx.regime)
@@ -971,7 +999,7 @@ class Engine:
                              "open": p.get("open"), "cpr_top": float(c.top), "cpr_bottom": float(c.bottom),
                              "vs_cpr": None if px is None else ("above" if px > c.top else "below" if px < c.bottom else "inside"),
                              "stance": w.stance.stance, "stance_reason": last_stance.reason if last_stance else "Waiting for the open.",
-                             "stance_cap": self._cap_note(w),
+                             "stance_cap": self._cap_note(w), "stance_weak": stance_weakening(w),
                              "stance_history": [{"at": h.at, "new": h.new, "reason": h.reason} for h in w.stance.history][-8:],
                              "levels": lv, "stale": w.stale, "derivs": M.summary_lines(derivs, iid),
                              "orderflow": self._of_bars(iid)[-8:], "drivers": self._drv_view(iid),
