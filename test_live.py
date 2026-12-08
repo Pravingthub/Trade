@@ -258,3 +258,27 @@ def test_lab_rules_stay_silent_until_they_pass(watcher):
 def test_option_line_strikes_and_expiries():
     assert "BUY BANKNIFTY 63,700 PE (current monthly expiry)" in L.option_line("BANKNIFTY", 63_712.4, -1)
     assert "BUY NIFTY 25,650 CE (nearest weekly expiry)" in L.option_line("NIFTY50", 25_660.0, 1)
+
+
+def test_hypothesis_h1_alerts_on_banknifty_even_against_the_stance(monkeypatch):
+    import pravin_lab as LAB
+    daily, _ = synthetic_market(n_days=300, seed=5)
+    daily = B._date_index(daily)
+    day = daily.index[-1]
+    fake = B.Strategy("H1-R1S1", "1.0", "R1/S1 rejection (hypothesis H1, paper only)", "x",
+                      lambda ctx, p: B.Setup(len(ctx.bars) - 1, -1, float(ctx.bars["close"].iloc[-1]) * 1.002,
+                                             float(ctx.bars["close"].iloc[-1]) * 0.98),
+                      {"exit": "close", "rr": 10.0, "only": ["BANKNIFTY"], "ignore_stance": True})
+    monkeypatch.setattr(LAB, "HYPOTHESES", [fake])
+    out = {}
+    for iid in ("BANKNIFTY", "NIFTY50"):
+        w = L.Watcher(iid, iid, daily.iloc[:-1], day, validated=set(), guard=DailyGuard(RiskPolicy(capital=100_000)),
+                      lot_size=30, show_unvalidated=True)
+        for k, p in enumerate([100.0, 100.5, 101.0, 101.5, 102.0, 102.5]):
+            w.on_tick(day_t(w, 5 * k, 30), p * 500)
+        w.stance.stance = "LONG_BIAS"                                  # a short against a long stance
+        w.sent.clear()
+        out[iid] = [a for a in w._setups(day_t(w, 31)) if "H1" in a.key]
+    assert out["BANKNIFTY"] and "PAPER HYPOTHESIS H1" in out["BANKNIFTY"][0].text
+    assert "H1B condition" in out["BANKNIFTY"][0].text
+    assert out["NIFTY50"] == []

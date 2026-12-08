@@ -200,7 +200,8 @@ class Watcher:
         out = []
         import pravin_lab as LAB
         lab = [x for x in LAB.STRATEGIES if x.id in self.validated]      # lab rules only once they passed
-        for s in list(B.STRATEGIES) + lab:
+        hyp = [x for x in getattr(LAB, "HYPOTHESES", []) if self.iid in x.params.get("only", [self.iid])]
+        for s in list(B.STRATEGIES) + lab + hyp:
             ok = s.id in self.validated
             if not ok and not self.show_unvalidated:
                 continue
@@ -208,9 +209,10 @@ class Watcher:
             if not setup or setup.signal_bar != len(bars) - 1:
                 continue                                   # only alert on the bar that just confirmed
             st = self.stance.stance
-            if st in ("STAND_ASIDE", "DONE_FOR_DAY") or (st == "LONG_BIAS" and setup.direction == -1) \
-                    or (st == "SHORT_BIAS" and setup.direction == 1):
-                continue                                   # the stance overrides: no alert against it
+            if st == "DONE_FOR_DAY" or (not s.params.get("ignore_stance") and (
+                    st == "STAND_ASIDE" or (st == "LONG_BIAS" and setup.direction == -1)
+                    or (st == "SHORT_BIAS" and setup.direction == 1))):
+                continue                                   # the stance overrides (a hypothesis is tested as written)
             side = "LONG" if setup.direction == 1 else "SHORT"
             ref = bars["close"].iloc[-1]
             gs = (self.guard_fn(at) if self.guard_fn else self.guard).status(at)
@@ -226,7 +228,10 @@ class Watcher:
                 lines.append(f"Size: {sz.lots} lot(s), ₹{sz.rupee_risk:,.0f} risk." if sz.ok else f"Size: NO TRADE ({sz.reason}).")
             if not gs["can_recommend"]:
                 lines.insert(0, "RISK GUARD: no new trades (" + "; ".join(gs["reasons"]) + ").")
-            if not ok:
+            if s in hyp:
+                lines.insert(0, "PAPER HYPOTHESIS H1 (pre-registered 8 Dec 2026): being tested on unseen and live days; "
+                                f"CPR width rank today {self.ctx.width_pct_rank:.0f} ({h1_band(self.ctx.width_pct_rank)}).")
+            elif not ok:
                 lines.insert(0, "NOT VALIDATED (information only).")
             else:
                 lines.insert(0, "PAPER CANDIDATE: passed the 6-year test; now being proven on live days.")
@@ -247,6 +252,19 @@ class Watcher:
 
 
 # ====================================================================== runner (Kite WebSocket)
+def h1_band(rank) -> str:
+    """Hypothesis H1B's condition: CPR width in the middle third (thresholds from experiment 1's discovery years)."""
+    try:
+        import json as _j
+        th = _j.loads((B.RESULTS_DIR / "exp1_BANKNIFTY.json").read_text())["thresholds"]["cpr_width"]
+        lo, hi = float(th[0]), float(th[1])
+    except Exception:
+        lo, hi = 100 / 3, 200 / 3
+    if rank is None:
+        return "width unknown"
+    return f"H1B condition {'met' if lo < rank <= hi else 'not met'}: mid band {lo:.0f}-{hi:.0f}"
+
+
 def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Callable, paper: bool = False, tg=None):
     from kiteconnect import KiteTicker
 

@@ -39,7 +39,7 @@ import argparse
 import json
 import math
 from collections import defaultdict
-from datetime import date, datetime, time
+from datetime import date, datetime
 
 import numpy as np
 
@@ -83,27 +83,11 @@ def stats(trades) -> dict:
 
 
 # ====================================================================== experiment 1
-def find_rej_r1s1(ctx, p):
-    """A red 5-minute candle that reaches R1 and closes back below it (short), or the mirror at S1."""
-    f = LAB.feats(ctx)
-    buf = LAB.BUFFER_PCT / 100
-    r1, s1 = float(ctx.pivots.r1), float(ctx.pivots.s1)
-    for k in range(f["n"]):
-        if not (time(9, 30) <= f["t"][k] <= time(11, 30)):
-            continue
-        o, h, lo, c = f["o"][k], f["h"][k], f["l"][k], f["c"][k]
-        if h >= r1 > c and c < o:
-            return LAB._setup(k, -1, c, h * (1 + buf), 10.0)
-        if lo <= s1 < c and c > o:
-            return LAB._setup(k, 1, c, lo * (1 - buf), 10.0)
-    return None
-
-
 def signals():
     live = {s.id: s for s in B.STRATEGIES}
     orb = next(s for s in LAB.STRATEGIES if s.id == "ORB-15-CLOSE")
     rej = B.Strategy("REJ-R1S1-IDX", "1.0", "R1/S1 rejection 09:30-11:30, hold to 15:15 (index points)",
-                     "Fade the first test of R1/S1.", find_rej_r1s1, {"exit": "close", "rr": 10.0})
+                     "Fade the first test of R1/S1.", LAB.find_rej_r1s1, {"exit": "close", "rr": 10.0})
     return [live["CPR-REJECTION"], live["CPR-NARROW-OPEN"], live["CPR-INSIDE-BREAK"], orb, rej]
 
 

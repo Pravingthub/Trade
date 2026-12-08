@@ -601,3 +601,27 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
+
+
+# ====================================================================== pre-registered hypotheses (paper only)
+def find_rej_r1s1(ctx, p):
+    """A red 5-minute candle that reaches R1 and closes back below it (short), or the mirror at S1,
+    09:30-11:30; stop just beyond the candle; held to 15:15 (Vriddhi 2.0 experiment 1 signal)."""
+    f = feats(ctx)
+    buf = BUFFER_PCT / 100
+    r1, s1 = float(ctx.pivots.r1), float(ctx.pivots.s1)
+    for k in range(f["n"]):
+        if not (time(9, 30) <= f["t"][k] <= time(11, 30)):
+            continue
+        o, h, lo, c = f["o"][k], f["h"][k], f["l"][k], f["c"][k]
+        if h >= r1 > c and c < o:
+            return _setup(k, -1, c, h * (1 + buf), 10.0)
+        if lo <= s1 < c and c > o:
+            return _setup(k, 1, c, lo * (1 - buf), 10.0)
+    return None
+
+
+H1 = B.Strategy("H1-R1S1", "1.0", "R1/S1 rejection (hypothesis H1, paper only)",
+                "Pre-registered 8 Dec 2026 from experiment 1; on paper until its holdout and live record say otherwise.",
+                find_rej_r1s1, {"exit": "close", "rr": 10.0, "only": ["BANKNIFTY"], "ignore_stance": True})
+HYPOTHESES = [H1]
