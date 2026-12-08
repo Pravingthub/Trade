@@ -305,6 +305,14 @@ def main(argv=None):
                 reps[key] = rep
             except (ValueError, KeyError) as e:
                 reps[key] = {"error": str(e) or type(e).__name__}
+    try:
+        import pravin_registry as REG
+        n_ok = sum(len(r.get("passed", [])) for r in reps.values())
+        REG.record("Walk-forward selection", "Trading last months' best rules pays on the next month", "NIFTY50, BANKNIFTY",
+                   "lab + buyer rules", "8 ways x families", "PROMISING - NOT VALIDATED" if n_ok else "REJECTED",
+                   f"{n_ok} ways passed", split="monthly walk-forward", report="results/walk_*.md")
+    except Exception as e:
+        print("registry:", e)
     text = summary_text(reps)
     print("\n" + text)
     if not a.no_telegram:

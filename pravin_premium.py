@@ -117,6 +117,17 @@ def fetch(data_dir: Path = DATA_DIR, syms=("NIFTY", "BANKNIFTY"), log=print) -> 
 
 
 # ====================================================================== step 2: the day's prices
+import os  # noqa: E402
+
+STALE_POLICY = os.environ.get("VRIDDHI_STALE", "allow")      # "allow" (the baseline) or "skip"
+FILLS = {"entries": 0, "stale": 0}                           # counts option entries and stale ones
+
+
+def stale_share() -> str:
+    n = FILLS["entries"]
+    return f"{FILLS['stale']:,} of {n:,} option entries ({FILLS['stale'] / n:.1%}) were at a stale price" if n else ""
+
+
 class Day:
     """One session: 1-minute index prices and, per (strike, type), filled 1-minute option candles."""
 
@@ -136,9 +147,16 @@ class Day:
                                         "traded": traded}               # float32: ~1,300 days fit in little memory
 
     def leg(self, strike: float, typ: str, at: int):
-        """A leg is usable from minute `at` if it has traded at or before that minute."""
+        """A leg is usable from minute `at` if it has traded at or before that minute.
+        A fill at a minute the contract did not trade uses its LAST traded price (stale). Every entry
+        is counted in FILLS; with STALE_POLICY "skip", a stale entry is refused instead."""
         x = self.legs.get((float(strike), typ))
         if x is None or not x["traded"][: at + 1].any() or np.isnan(x["o"][at]):
+            return None
+        stale = not bool(x["traded"][at])
+        FILLS["entries"] += 1
+        FILLS["stale"] += int(stale)
+        if stale and STALE_POLICY == "skip":
             return None
         return x
 
@@ -363,6 +381,10 @@ FINAL = [  # chosen on 6 Dec 2026 from the confirmation results, BEFORE the hold
     ("EXPIRY-FLY-LEG25", "The same with protection: also buy the call and put 4 strikes away (iron fly), legs at +25%", "LEG25", 4),
     ("EXPIRY-FLY-LEG50", "The same with protection: also buy the call and put 4 strikes away (iron fly), legs at +50%", "LEG50", 4),
 ]
+LATE = [  # chosen on 7 Dec 2026, before any result: entries after a 10:30 login, the same two leg stops
+    (f"EXPIRY-STRADDLE-{t.replace(':', '')}-{st}",
+     f"Expiry day: sell the {t} at-the-money straddle, each leg stopped at +{st[3:]}%", st, 0, t)
+    for t in ("10:35", "11:30", "12:30") for st in ("LEG25", "LEG50")]
 ERAS = [("before SEBI's expiry rules (to 19 Nov 2024)", date(2000, 1, 1), date(2024, 11, 19)),
         ("new rules, Thursday expiry (20 Nov 2024 - Aug 2025)", date(2024, 11, 20), date(2025, 8, 31)),
         ("Tuesday expiry (Sep 2025 on)", date(2025, 9, 1), date(2100, 1, 1))]
@@ -379,7 +401,7 @@ def _sum(trades: list) -> dict:
             "pf": round(float(net[net > 0].sum() / -net[net < 0].sum()), 2) if (net < 0).any() else None}
 
 
-def final_check(iid: str, qty: int, data_dir=DATA_DIR) -> dict:
+def final_check(iid: str, qty: int, data_dir=DATA_DIR, variants=None) -> dict:
     sym = SYMS[iid]
     days = [d for d in load_days(sym, data_dir) if d.day == d.expiry]
     alld = load_days(sym, data_dir)
@@ -389,9 +411,11 @@ def final_check(iid: str, qty: int, data_dir=DATA_DIR) -> dict:
     out = {"generated_at": datetime.now(IST).isoformat(timespec="seconds"), "lot": qty, "expiry_days": len(days),
            "periods": {"discovery": [str(alld[0].day), str(cut1)], "confirmation": [str(cut1), str(cut2)],
                        "holdout": [str(cut2), str(alld[-1].day)]}, "variants": []}
-    for vid, name, stop, wings in FINAL:
-        tr = [t for t in (sell_pair(d, vid, sym, "09:20", 0, stop, qty, 1.0, wings) for d in days) if t is not None]
-        tr2 = [t for t in (sell_pair(d, vid, sym, "09:20", 0, stop, qty, 2.0, wings) for d in days) if t is not None]
+    for v in variants or FINAL:
+        vid, name, stop, wings = v[:4]
+        entry = v[4] if len(v) > 4 else "09:20"
+        tr = [t for t in (sell_pair(d, vid, sym, entry, 0, stop, qty, 1.0, wings) for d in days) if t is not None]
+        tr2 = [t for t in (sell_pair(d, vid, sym, entry, 0, stop, qty, 2.0, wings) for d in days) if t is not None]
         part = {"discovery": [t for t in tr if t.day < cut1], "confirmation": [t for t in tr if cut1 <= t.day < cut2],
                 "holdout": [t for t in tr if t.day >= cut2]}
         hold2 = [t for t in tr2 if t.day >= cut2]
@@ -410,8 +434,8 @@ def final_check(iid: str, qty: int, data_dir=DATA_DIR) -> dict:
     return out
 
 
-def final_text(reps: dict) -> str:
-    L = ["🔎 Expiry-day straddle: final check (holdout looked at once)"]
+def final_text(reps: dict, title: str = "🔎 Expiry-day straddle: final check (holdout looked at once)") -> str:
+    L = [title]
     for iid, rep in reps.items():
         if "error" in rep:
             L.append(f"{iid}: not run ({rep['error'][:120]})")
@@ -539,7 +563,7 @@ def summary_text(reps) -> str:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["fetch", "test", "final", "regimes"])
+    ap.add_argument("step", choices=["fetch", "test", "final", "final-late", "regimes"])
     ap.add_argument("--no-telegram", action="store_true")
     a = ap.parse_args(argv)
     if a.step == "fetch":
@@ -562,19 +586,21 @@ def main(argv=None):
         (OUT / "regimes_NIFTY50.md").write_text(regimes_md(rep))
         print(regimes_md(rep))
         text = regimes_text(rep)
-    elif a.step == "final":
+    elif a.step in ("final", "final-late"):
         from pravin_kite import LocalStore
         lots = LocalStore().meta().get("lot_sizes", {})
+        late = a.step == "final-late"
         reps = {}
-        for iid in SYMS:
+        for iid in (["NIFTY50"] if late else SYMS):          # BANKNIFTY failed recently: NIFTY only for later entries
             try:
-                rep = final_check(iid, int(lots.get(iid) or 1))
+                rep = final_check(iid, int(lots.get(iid) or 1), variants=LATE if late else None)
                 OUT.mkdir(parents=True, exist_ok=True)
-                (OUT / f"final_{iid}.json").write_text(json.dumps(rep, indent=1, default=str))
+                (OUT / f"{'final_late' if late else 'final'}_{iid}.json").write_text(json.dumps(rep, indent=1, default=str))
                 reps[iid] = rep
             except (ValueError, IndexError) as e:
                 reps[iid] = {"error": str(e) or "no option data"}
-        text = final_text(reps)
+        text = final_text(reps, "🔎 Later-entry straddle check: 10:35 / 11:30 / 12:30 (holdout seen before for 09:20)"
+                          if late else "🔎 Expiry-day straddle: final check (holdout looked at once)")
     else:
         import pravin_edges as E
         from pravin_kite import LocalStore

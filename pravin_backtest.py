@@ -52,8 +52,20 @@ STT_SCHEDULE = [
     RateSet(date(2024, 10, 1), 0.0002, 0.001),
     RateSet(date(2026, 4, 1), 0.0005, 0.0015),
 ]
-FUT_TXN = 0.0000173      # NSE futures exchange transaction charge
-OPT_TXN = 0.0003503      # NSE options exchange transaction charge (on premium)
+FUT_TXN = 0.0000173      # NSE futures exchange transaction charge (from 1 Oct 2024)
+OPT_TXN = 0.0003503      # NSE options exchange transaction charge, on premium (from 1 Oct 2024)
+# NSE's uniform charges from 1 Oct 2024 replaced the older slab rates; before that Zerodha listed
+# 0.0019% (futures) and 0.0495% (options premium). Verify at zerodha.com/charge-list.
+TXN_SCHEDULE = [(date(2000, 1, 1), 0.000019, 0.000495), (date(2024, 10, 1), FUT_TXN, OPT_TXN)]
+
+
+def txn_on(d: date) -> tuple[float, float]:
+    """(futures, options) exchange transaction charge rates in force on day d."""
+    f, o = TXN_SCHEDULE[0][1:]
+    for start, ff, oo in TXN_SCHEDULE:
+        if start <= d:
+            f, o = ff, oo
+    return f, o
 SEBI = 0.000001          # ₹10 per crore
 STAMP_FUT = 0.00002      # buy side
 STAMP_OPT = 0.00003      # buy side
@@ -69,7 +81,7 @@ def futures_charges(buy_value: float, sell_value: float, d: date) -> dict:
     """Round-trip charges for one futures trade (one buy order, one sell order)."""
     brok = min(20.0, 0.0003 * buy_value) + min(20.0, 0.0003 * sell_value)
     stt = rates_on(d).futures_stt_sell * sell_value
-    txn = FUT_TXN * (buy_value + sell_value)
+    txn = txn_on(d)[0] * (buy_value + sell_value)
     sebi = SEBI * (buy_value + sell_value)
     stamp = STAMP_FUT * buy_value
     gst = GST * (brok + txn + sebi)
@@ -80,7 +92,7 @@ def futures_charges(buy_value: float, sell_value: float, d: date) -> dict:
 def options_charges(buy_premium_value: float, sell_premium_value: float, d: date) -> dict:
     brok = 40.0
     stt = rates_on(d).options_stt_sell * sell_premium_value
-    txn = OPT_TXN * (buy_premium_value + sell_premium_value)
+    txn = txn_on(d)[1] * (buy_premium_value + sell_premium_value)
     sebi = SEBI * (buy_premium_value + sell_premium_value)
     stamp = STAMP_OPT * buy_premium_value
     gst = GST * (brok + txn + sebi)

@@ -276,7 +276,16 @@ def main(argv=None):
             reps[iid] = rep
         except ValueError as e:
             reps[iid] = {"error": str(e)}
-    text = summary_text(reps)
+    try:
+        import pravin_registry as REG
+        ok = [c for r in reps.values() for c in r.get("candidates", [])]
+        REG.record("Option buyer", "Buying PE/CE on level rejections or big-move breaks pays with real premiums",
+                   "NIFTY, BANKNIFTY options", "HF option prices", "144 per index",
+                   "PROMISING - NOT VALIDATED" if ok else "REJECTED", f"{len(ok)} passed all four stages",
+                   report="results/buyer_*.md")
+    except Exception as e:
+        print("registry:", e)
+    text = summary_text(reps) + ("\n" + PR.stale_share() if PR.stale_share() else "")
     print("\n" + text)
     if not a.no_telegram:
         try:
