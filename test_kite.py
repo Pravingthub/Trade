@@ -190,3 +190,27 @@ def test_env_notes_after_values_are_ignored(tmp_path, monkeypatch):
     assert env["VRIDDHI_PASSWORD"] == "pa#ss"          # a '#' inside a value (no space before it) is kept
     assert env["VRIDDHI_URL"] == "https://x.ts.net"
     assert env["TELEGRAM_CHAT_ID"] == "" and "KITE_API_KEY" not in env
+
+
+def test_official_close_replaces_the_last_trade_close(tmp_path):
+    from datetime import date
+
+    import pandas as pd
+
+    import pravin_kite as K
+    from pravin_quant import IST
+    st = K.LocalStore(tmp_path)
+    idx = pd.DatetimeIndex(["2026-12-04", "2026-12-07"]).tz_localize(IST)
+    st.save("NIFTY50", "day", pd.DataFrame({"open": [25600.0, 25700.0], "high": [25802.65, 25856.05],
+                                            "low": [25457.15, 25677.0], "close": [25698.9, 25845.65],
+                                            "volume": [0, 0]}, index=idx))
+
+    class Kite:
+        def quote(self, keys):
+            return {keys[0]: {"ohlc": {"close": 25921.2}}}
+    msg = K.official_close_fix(Kite(), st, "NIFTY50", ("NSE", "NIFTY 50"), date(2026, 12, 8))
+    assert msg == "NIFTY50 2026-12-07: close 25,845.65 -> official 25,921.20 (high 25,921.20, low 25,677.00)"
+    d = st.load("NIFTY50", "day")
+    assert float(d["close"].iloc[-1]) == 25921.2 and float(d["high"].iloc[-1]) == 25921.2 and len(d) == 2
+    assert float(d["close"].iloc[0]) == 25698.9                        # older sessions untouched
+    assert K.official_close_fix(Kite(), st, "NIFTY50", ("NSE", "NIFTY 50"), date(2026, 12, 8)) == ""   # already right

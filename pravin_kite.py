@@ -47,6 +47,33 @@ DEFAULT_INSTRUMENTS = {          # our id -> (exchange, Kite tradingsymbol)
 HISTORY_ONLY = {"INDIAVIX": ("NSE", "INDIA VIX")}   # fetched for research (fetch --ids INDIAVIX), never traded
 
 
+def official_close_fix(kite, store, iid: str, symbol: tuple[str, str], today) -> str:
+    """Make the previous session's daily candle carry NSE's OFFICIAL close (set in the closing auction
+    after 15:30), which Kite's quote reports as ohlc.close. A candle saved at the end of the day can
+    hold the last traded price instead (7 Dec 2026: 25,845.65 stored vs 25,921.20 official), and the
+    CPR and pivots are built from that close. The high/low widen to include an auction close beyond
+    them, as NSE's own daily candle does (30 Nov 2026 closed at its high). Returns '' or what changed."""
+    key = f"{symbol[0]}:{symbol[1]}"
+    official = float(kite.quote([key])[key]["ohlc"]["close"])
+    d = store.load(iid, "day")
+    if d.empty or not official:
+        return ""
+    dates = [x.date() for x in d.index.tz_convert(IST)]
+    prev = [i for i, x in enumerate(dates) if x < today]
+    if not prev:
+        return ""
+    i = prev[-1]
+    row = d.iloc[[i]].copy()
+    old = float(row["close"].iloc[0])
+    if abs(old - official) < 0.01:
+        return ""
+    row["close"] = official
+    row["high"] = max(float(row["high"].iloc[0]), official)
+    row["low"] = min(float(row["low"].iloc[0]), official)
+    store.save(iid, "day", row)
+    return f"{iid} {dates[i]}: close {old:,.2f} -> official {official:,.2f} (high {row['high'].iloc[0]:,.2f}, low {row['low'].iloc[0]:,.2f})"
+
+
 # ---------------------------------------------------------------- config
 def load_env(path: Path = ROOT / ".env") -> dict:
     """Minimal .env reader (KEY=VALUE lines). Real environment variables win.

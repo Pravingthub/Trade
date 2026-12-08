@@ -1120,6 +1120,16 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
     tokens = resolve_tokens(kite, DEFAULT_INSTRUMENTS)
     watchers, routes = {}, {}
     for iid, tok in tokens.items():
+        try:                                       # CPR from NSE's official (closing-auction) close, not the last trade
+            from pravin_kite import official_close_fix
+            fixed = official_close_fix(kite, store, iid, DEFAULT_INSTRUMENTS[iid], today)
+            if fixed:
+                print("official close:", fixed)
+                if tg is not None:
+                    tg.notify(f"🧮 Yesterday's official close used for the CPR · {fixed}", loud=False,
+                              key=f"offclose-{iid}-{today}")
+        except Exception as ex:
+            print("official close check failed:", ex)
         daily = B._date_index(store.load(iid, "day"))
         rep = B.latest_results(iid) or {"results": []}
         validated = {r["strategy"]["id"] for r in rep["results"] if r["verdict"]["status"] == "candidate_for_paper_trading"}
