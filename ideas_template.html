@@ -22,15 +22,20 @@ th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06
 button{padding:7px 11px;font-size:14px;border-radius:8px;border:1px solid var(--line);background:var(--btn);color:var(--ink);cursor:pointer;margin:2px 0}
 button.go{background:var(--go);border-color:var(--go-b);color:#fff}
 .chip{position:fixed;left:50%;transform:translateX(-50%);bottom:24px;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px}
+.tabs{display:flex;gap:8px;padding:10px 16px 0}.tab{padding:10px 18px;border:1px solid var(--line);border-bottom:0;border-radius:10px 10px 0 0;
+background:var(--bg);color:var(--muted);text-decoration:none;font-weight:600;font-size:16px}.tab.on{background:var(--panel);color:var(--ink)}
+.rp{font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);color:var(--muted);margin-left:4px}
 @media (max-width:700px){thead{display:none}tr{display:block;border-bottom:1px solid var(--line);padding:6px 0}td{display:block;border:0;padding:3px 10px}}
 </style>
 </head>
 <body>
-<header><b>VRIDDHI</b><span>Trade ideas</span><input type="date" id="day" onchange="load()"><a href="/">← Back to the desk</a><a href="/trades">Trades (full history)</a></header>
+<header><b>VRIDDHI</b><input type="date" id="day" onchange="load()"><label><input type="checkbox" id="all" onchange="render()"> also show replayed ideas (not sent to you live)</label><a href="/trades">Trades (full history)</a></header>
+<nav class="tabs"><a class="tab" href="/">🖥 Desk</a><a class="tab on" href="/ideas">📋 Today's trade ideas</a></nav>
 <main>
   <div class="sum" id="sum"></div>
+  <p class="muted" id="hid"></p>
   <table><thead><tr><th>Time</th><th>Idea</th><th>Trade</th><th>Market did</th><th>You</th><th></th></tr></thead><tbody id="rows"></tbody></table>
-  <p class="muted">Every idea the desk showed stays here, also the ones from before a restart. "Market did" is what the index did with
+  <p class="muted">Every idea the desk sent you stays here. "Market did" is what the index did with
   the idea's own stop and target (paper result). "You" is what you marked. You can change a skip to taken, and record an exit any time.</p>
 </main>
 <script>
@@ -66,7 +71,12 @@ async function exited(id) {
   toast((await post(`/api/trades/${id}/close`, new URLSearchParams({ exit: p.trim() }))).message);
   load();
 }
+let ALL = [];
 function render() {
+  const showAll = $("all").checked, hidden = ALL.filter(x => x.replayed).length;
+  L = showAll ? ALL : ALL.filter(x => !x.replayed);
+  $("hid").textContent = hidden ? (showAll ? `Showing ${hidden} replayed idea(s), marked "replayed".` :
+    `${hidden} more idea(s) were rebuilt from the candles after a restart and were never sent to you live; tick the box above to see them.`) : "";
   const mine = L.filter(x => x.status === "took"), closed = mine.filter(x => x.my_net != null);
   const mkt = L.filter(x => x.outcome_r != null);
   const net = closed.reduce((a, x) => a + x.my_net, 0), r = mkt.reduce((a, x) => a + x.outcome_r, 0);
@@ -93,13 +103,13 @@ function render() {
       you = '<span class="muted">not marked</span>';
       b = `<button class="go" onclick="took('${x.id}')">I took it</button> <button onclick="skip('${x.id}')">Skip</button> <button onclick="exited('${x.id}')">🏁 I exited</button>`;
     }
-    return `<tr><td class="num">${tm(x.created_at)}</td><td>${esc(x.instrument)}<div class="muted">${esc(x.setup_name || x.setup)}</div></td>
+    return `<tr><td class="num">${tm(x.created_at)}</td><td>${esc(x.instrument)}${x.replayed ? '<span class="rp">replayed</span>' : ""}<div class="muted">${esc(x.setup_name || x.setup)}</div></td>
       <td>${trade}</td><td>${m}</td><td>${you}</td><td>${b}</td></tr>`;
   }).join("") : `<tr><td colspan="6" class="muted">No ideas on this day.</td></tr>`;
 }
 async function load() {
   const d = $("day").value;
-  try { const j = await (await fetch("/api/ideas" + (d ? "?day=" + d : ""), { cache: "no-store" })).json(); L = j.ideas || []; if (!d) $("day").value = j.day; render(); }
+  try { const j = await (await fetch("/api/ideas" + (d ? "?day=" + d : ""), { cache: "no-store" })).json(); ALL = j.ideas || []; if (!d) $("day").value = j.day; render(); }
   catch (e) { $("sum").innerHTML = '<div class="bear">Could not load the ideas. Retrying…</div>'; }
 }
 load(); setInterval(load, 10000);

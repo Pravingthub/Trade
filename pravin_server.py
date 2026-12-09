@@ -966,7 +966,8 @@ class Engine:
             try:                                       # every suggestion is kept, with what happens next; ideas from
                                                        # before a restart come back too (same id: your marks are kept)
                 import pravin_trades as TR
-                new = TR.record(self.con, aid, a.at, {**a.data, "context": self._moment(w, a)}, a.text)
+                new = TR.record(self.con, aid, a.at, {**a.data, "context": self._moment(w, a)}, a.text,
+                                replayed=self.catching_up)
                 if new or not self.catching_up:        # an idea already finished before the restart is not followed again
                     self.open_sugg[aid] = {**a.data, "id": aid}
             except Exception as e:
@@ -1126,7 +1127,7 @@ class Engine:
                     "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
                     "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
                     "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
-                    "ideas_count": len(self.ideas(now)),
+                    "ideas_count": sum(1 for x in self.ideas(now) if not x.get("replayed")),
                     "derivs_simulated": bool(derivs.get("simulated")), "context": self._context(),
                     "health": getattr(self, "health", None)}
 

@@ -40,6 +40,7 @@ button{font:inherit;font-size:12.5px;border:1px solid var(--line);background:var
 button.on{border-color:var(--cpr);color:var(--cpr)}
 main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px;grid-template-columns:repeat(12,minmax(0,1fr))}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
+.tabs{display:flex;gap:8px;padding:10px 16px 0;max-width:100%}.tab{padding:10px 18px;border:1px solid var(--line);border-bottom:0;border-radius:10px 10px 0 0;background:var(--panel2);color:var(--muted);text-decoration:none;font-weight:600;font-size:16px}.tab.on{background:var(--panel);color:var(--ink);border-color:var(--line)}.tab:hover{color:var(--ink)}
 .c8{grid-column:span 8}.c6{grid-column:span 6}.c4{grid-column:span 4}.c5{grid-column:span 5}.c3{grid-column:span 3}.c12{grid-column:span 12}
 @media (max-width:1100px){.c4,.c5,.c3{grid-column:span 6}.c8{grid-column:span 12}}
 .drow{display:grid;grid-template-columns:minmax(0,1.3fr) auto minmax(60px,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
@@ -141,8 +142,9 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
   <span class="meta num" id="clock"></span>
   <span class="meta" id="phase"></span>
   <span class="ctl" id="ctl"></span>
-  <nav class="meta navl"><a href="/ideas"><b>Today's ideas</b> <span id="navideas"></span></a> · <a href="/trades">Trades</a> · <a href="/kite/login">Zerodha login</a> · <a href="/setup">Setup</a> · <a href="/lab">Lab</a> · <a href="/summary">Summary</a> · <a href="#" id="themebtn" onclick="cycleTheme();return false">🌓 Auto</a></nav>
+  <nav class="meta navl"><a href="/trades">Trades</a> · <a href="/kite/login">Zerodha login</a> · <a href="/setup">Setup</a> · <a href="/lab">Lab</a> · <a href="/summary">Summary</a> · <a href="#" id="themebtn" onclick="cycleTheme();return false">🌓 Auto</a></nav>
 </header>
+<nav class="tabs"><a class="tab on" href="/">🖥 Desk</a><a class="tab" href="/ideas">📋 Today's trade ideas <span id="navideas"></span></a></nav>
 <main>
   <section class="card c12 act" id="action"></section>
   <section class="card c12" id="banner" hidden></section>

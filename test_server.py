@@ -868,7 +868,7 @@ def test_ideas_from_before_a_restart_are_kept_and_everything_is_markable(day):
         rec = e._alert(w, Alert("setup-LR-x-1105", "setup", "NIFTY: card", at, dict(base)))
         e.catching_up = False
         rows = e.ideas(at)
-        assert [r["id"] for r in rows] == [rec.id] and rows[0]["status"] == "open"
+        assert [r["id"] for r in rows] == [rec.id] and rows[0]["status"] == "open" and rows[0]["replayed"] == 1
         assert rows[0]["opt_symbol"] and rows[0]["opt_premium"] > 0                    # option priced (estimated)
         assert TR.decide(e.con, rec.id, "skip") == "Logged as skipped."
         assert TR.decide(e.con, rec.id, "took", fill=120.0).startswith("Logged as taken")   # changed my mind

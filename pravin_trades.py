@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS suggestions (
 EXTRA = {"opt_symbol": "TEXT", "opt_strike": "REAL", "opt_type": "TEXT", "opt_expiry": "TEXT", "opt_premium": "REAL",
          "opt_stop": "REAL", "opt_target": "REAL", "opt_qty": "INTEGER", "opt_lot": "INTEGER", "opt_risk_rs": "REAL",
          "opt_estimated": "INTEGER", "my_entry": "REAL",
-         "reason": "TEXT", "context": "TEXT"}          # your one-tap reason; the readings + candles at the moment
+         "reason": "TEXT", "context": "TEXT",          # your one-tap reason; the readings + candles at the moment
+         "replayed": "INTEGER"}                        # 1: rebuilt from candles after a restart, never shown to you live
 REASONS = ["Setup looked right", "Gut feel", "FOMO", "Rule broken", "News", "Too late", "No capital / margin", "Not watching"]
 EXIT_TIME = time(15, 15)
 
@@ -45,6 +46,9 @@ def ensure(con):
     for col, typ in EXTRA.items():
         if col not in have:
             con.execute(f"ALTER TABLE suggestions ADD COLUMN {col} {typ}")
+            if col == "replayed":                     # 9 Dec 2026, before this flag: replayed ideas are the ones
+                con.execute("UPDATE suggestions SET replayed=1 WHERE day='2026-12-09' AND opt_estimated=1")   # priced by estimate
+                con.commit()
     return con
 
 
@@ -63,7 +67,7 @@ def option_plan(ref: float, stop: float, target: float, direction: int, premium:
             "over_budget": lots == 0, "per_lot_risk": round(per_lot, 0)}
 
 
-def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "desk") -> bool:
+def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "desk", replayed: bool = False) -> bool:
     ensure(con)
     cur = con.execute(
         "INSERT OR IGNORE INTO suggestions (id, source, created_at, day, instrument, setup, setup_name, validated, side, "
@@ -71,6 +75,8 @@ def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "de
         (sid, source, at.isoformat(timespec="seconds"), at.date().isoformat(), data.get("instrument"), data.get("setup"),
          data.get("name") or data.get("setup"), int(bool(data.get("validated"))), data.get("side"), data.get("entry"),
          data.get("stop"), data.get("target"), data.get("qty"), data.get("kind", "future"), data.get("option"), text))
+    if cur.rowcount == 1 and replayed:
+        con.execute("UPDATE suggestions SET replayed=1 WHERE id=?", (sid,))
     if cur.rowcount == 1 and data.get("context"):
         con.execute("UPDATE suggestions SET context=? WHERE id=?", (json.dumps(data["context"], default=str), sid))
     o = data.get("option_plan")
@@ -117,7 +123,7 @@ def get(con, sid):
 
 
 IDEA_COLS = ("id, created_at, instrument, setup, setup_name, side, entry, stop, target, opt_symbol, opt_premium, "
-             "opt_stop, opt_target, opt_qty, status, outcome, outcome_r, outcome_rs, my_entry, my_exit, my_net, my_r")
+             "opt_stop, opt_target, opt_qty, status, outcome, outcome_r, outcome_rs, my_entry, my_exit, my_net, my_r, replayed")
 
 
 def ideas(con, day: str) -> list[dict]:
