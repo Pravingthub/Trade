@@ -463,6 +463,9 @@ class Engine:
                         "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
                                   "target": r.data["target"], "instrument": r.data["instrument"]},
                         "option": o, "text": r.text}
+        pos = self._positions(now)
+        if pos:
+            return pos
         if info is not None:
             return info
         if self.mode in ("review", "idle"):
@@ -486,6 +489,28 @@ class Engine:
         return {"type": "none", "headline": "NO TRADE · here's why" if detail else "NO TRADE · wait",
                 "lines": lines, "why": detail, "now_short": self._now_short(now) if detail else ""}
 
+    OUT_NOW = {"pending": "⏳ the index has not reached the stop or target yet",
+               "target": "✅ the index reached the target: take your profit if you have not",
+               "stop": "❌ the index hit the stop: exit if you are still in",
+               "time": "⏱ 15:15: close it now", "settled": "📒 settled"}
+
+    def _positions(self, now: datetime) -> dict | None:
+        """Ideas you marked as taken and have not closed: shown at the top until you record your exit."""
+        if self.mode != "live":
+            return None
+        mine = [x for x in self.ideas(now) if x["status"] == "took" and x["my_net"] is None]
+        if not mine:
+            return None
+        rows = []
+        for x in mine:
+            what = (f"{x['opt_symbol']} · bought ₹{x['my_entry'] or x['opt_premium'] or 0:,.2f} · stop ₹{x['opt_stop'] or 0:,.2f} · "
+                    f"target ₹{x['opt_target'] or 0:,.2f}" if x.get("opt_symbol") else
+                    f"{(x['side'] or '').upper()} {x['instrument']} from {x['entry']:,.2f} · stop {x['stop']:,.2f} · target {x['target']:,.2f}")
+            rows.append({"id": x["id"], "at": x["created_at"], "what": what, "idea": x["setup_name"] or x["setup"] or "",
+                         "market": self.OUT_NOW.get(x["outcome"], x["outcome"])})
+        return {"type": "position", "headline": f"📌 YOU'RE IN {len(rows)} TRADE{'S' if len(rows) > 1 else ''} · exit by 15:15",
+                "rows": rows}
+
     def _now_short(self, now: datetime) -> str:
         t = now.astimezone(IST).time()
         if t < B.FIRST_SIGNAL:
@@ -493,7 +518,7 @@ class Engine:
         elif t > B.LAST_SIGNAL:
             s = "after 14:30, no new entries; flat by 15:15"
         else:
-            s = "rules active until 14:30"
+            s = "tested rules active until 14:30; level-reaction cards until 15:00"
         note = self._expiry_note(now.astimezone(IST).date())
         m = re.search(r"next: (.+?)\)", note)
         if m:

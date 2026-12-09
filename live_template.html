@@ -400,6 +400,11 @@ function action() {
       $("pop").innerHTML = `<section class="card act trade">${tradeCard(a, true)}</section>`; $("pop").hidden = false;
       alarm(a.side === "short" ? "r" : "g"); flashTitle();
     }
+  } else if (a.type === "position") {                // you marked a trade as taken: it stays on top until you exit
+    el.innerHTML = `<div class="pb"><div class="big">${esc(a.headline)}</div>${a.rows.map(r => `
+      <div style="margin-top:10px;font-size:17px;line-height:1.5"><b>${esc(r.what)}</b>
+      <div class="muted">${tm(r.at)} · ${esc(r.idea)}</div><div>${esc(r.market)}</div>
+      <div class="btns"><button class="go" onclick="exited('${r.id}')">🏁 I exited</button></div></div>`).join("")}</div>`;
   } else if (a.type === "notice" && a.style === "info") {   // information only: amber, one soft tone, no popup
     el.className = "card c12 act notice info";
     el.innerHTML = `<div class="pb"><div class="big">${esc(a.headline)}</div><div style="font-size:17px;margin-top:6px;line-height:1.5">${String(a.lines[0] || "").split(" · ").map(esc).join("<br>")}</div></div>`;

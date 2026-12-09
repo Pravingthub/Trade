@@ -836,3 +836,22 @@ def test_every_idea_today_stays_listed_for_marking_later():
     assert next(x for x in e.ideas(now) if x["id"] == "a1")["my_entry"] == 850.0
     page = (PS.ROOT / "live_template.html").read_text()
     assert "Today's trade ideas" in page and "function ideas()" in page
+
+
+def test_a_taken_trade_stays_on_top_until_you_exit():
+    import pravin_journal as J
+    import pravin_trades as TR
+    e = PS.Engine({}, "live", con=J.connect(":memory:"))
+    now = datetime(2026, 12, 9, 13, 50, tzinfo=PS.IST)
+    TR.record(e.con, "p1", now - timedelta(minutes=5),
+              {"instrument": "BANKNIFTY", "side": "short", "entry": 64308.0, "stop": 64394.0, "target": 64238.0, "qty": 30,
+               "setup": "LR-break_down", "name": "Level reaction: broke below Pivot",
+               "option_plan": {"symbol": "BANKNIFTY26DEC64300PE", "premium": 854.95, "stop": 812.58, "target": 889.27,
+                               "qty": 30, "lot": 30}}, "x")
+    assert e._positions(now) is None
+    TR.decide(e.con, "p1", "took", fill=850.0)
+    p = e._action(now, [])
+    assert p["type"] == "position" and "YOU'RE IN 1 TRADE" in p["headline"]
+    assert p["rows"][0]["what"].startswith("BANKNIFTY26DEC64300PE · bought ₹850.00") and "not reached" in p["rows"][0]["market"]
+    TR.close_mine(e.con, "p1", 880.0)
+    assert e._action(now, [])["type"] != "position"
