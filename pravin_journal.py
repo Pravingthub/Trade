@@ -52,7 +52,9 @@ CREATE TABLE IF NOT EXISTS trades (
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
-    con = sqlite3.connect(path or DB_PATH)
+    # the live desk is built in a worker thread and its buttons are answered in another: one shared
+    # connection, used under the desk's lock, so the same-thread check is switched off
+    con = sqlite3.connect(path or DB_PATH, check_same_thread=False, timeout=10)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     return con

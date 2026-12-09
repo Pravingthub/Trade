@@ -789,3 +789,30 @@ def test_big_money_line_marks_each_item_with_or_against():
     t, info = SV.big_money_line(d, "NIFTY50", 1)
     assert "against you" in t and info["score"] == -3
     assert SV.big_money_line({}, "NIFTY50", 1) == ("", {})
+
+
+def test_took_and_exit_work_from_another_thread_and_errors_come_back_as_messages(monkeypatch, tmp_path):
+    """9 Dec: 'I took it' said 'could not reach the server' because the live journal connection was made in
+    the thread that built the desk and the button was answered in another."""
+    import threading
+
+    import pravin_journal as J
+    import pravin_trades as TR
+    monkeypatch.setattr(J, "DB_PATH", tmp_path / "j.db")
+    box = {}
+    th = threading.Thread(target=lambda: box.update(con=J.connect()))     # made in a worker thread, like the live desk
+    th.start()
+    th.join()
+    TR.record(box["con"], "t1", datetime(2026, 12, 9, 13, 0, tzinfo=PS.IST),
+              {"instrument": "BANKNIFTY", "side": "short", "entry": 64308.0, "stop": 64394.0, "target": 64238.0, "qty": 30,
+               "option_plan": {"symbol": "BANKNIFTY26DEC64300PE", "premium": 854.95, "stop": 812.58, "target": 889.27,
+                               "qty": 30, "lot": 30}}, "x")
+    assert TR.decide(box["con"], "t1", "took", fill=850.0).startswith("Logged as taken")   # used from this thread
+    c = TestClient(PS.create_app(lambda: None, password=""))
+    r = c.post("/api/trades/t1/close", data={"exit": "880"}, headers={"x-desk": "1"})
+    assert r.json()["message"].startswith("Recorded: sold at ₹880.00")
+    monkeypatch.setattr(TR, "decide", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("guard says stop")))
+    r = c.post("/api/trades/zz/took", headers={"x-desk": "1"})
+    assert r.status_code == 200 and r.json()["message"] == "Not recorded: guard says stop"
+    page = (PS.ROOT / "live_template.html").read_text()
+    assert "I exited" in page and "LEVEL REACTION · your call" in page

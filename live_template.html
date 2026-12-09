@@ -349,7 +349,7 @@ function tradeCard(a, inPop) {
   const o = a.option, x = a.index, left = Math.max(0, 20 - Math.floor(a.age_s / 60));
   const parts = a.headline.split(" · ");
   return `<div class="pb">
-    <div class="lbl">${a.demo ? "🟡 DEMO TRADE · simulated day, do not trade" : a.unproven ? "🟡 UNPROVEN · PAPER TRADE · not tested, your call" : "🟢 TRADE NOW"} <span class="muted" style="font-weight:500;letter-spacing:0">· ${esc(a.setup)} · ${tm(a.at)} · valid ~${left} more min</span></div>
+    <div class="lbl">${a.demo ? "🟡 DEMO TRADE · simulated day, do not trade" : a.reaction ? "🟡 LEVEL REACTION · your call (untested)" : a.unproven ? "🟡 UNPROVEN · PAPER TRADE · not tested, your call" : "🟢 TRADE NOW"} <span class="muted" style="font-weight:500;letter-spacing:0">· ${esc(a.setup)} · ${tm(a.at)} · valid ~${left} more min</span></div>
     <div class="big">${esc(parts[0])}</div>
     <div class="grid">
       <div class="cell"><div class="k">Buy up to</div><div class="v num">₹${f(o.premium)}</div></div>
@@ -361,6 +361,7 @@ function tradeCard(a, inPop) {
     ${o.over_budget ? `<div class="read warn">One lot risks ₹${f(o.per_lot_risk, 0)}, more than your per-trade limit. Skip it, or take it knowing the risk is larger.</div>` : ""}
     ${o.estimated ? `<div class="read warn">Premiums are ESTIMATED (no live option quote). Check the real price in Kite before buying.</div>` : ""}
     <div class="muted">Index plan: ${esc(x.side.toUpperCase())} ${esc(x.instrument)} from ${f(x.entry)} · stop ${f(x.stop)} · target ${x.target < 1e8 ? f(x.target) : "trail"}. The option stop and target follow these index levels.</div>
+    ${(a.context || []).map(t => `<div class="muted" style="margin-top:4px">${esc(t)}</div>`).join("")}
     <div class="btns">${kiteForm(a)}
       <button onclick="copySym('${esc(o.symbol)}')">Copy ${esc(o.symbol)}</button>
       <button class="go" onclick="took('${a.id}')">I took it</button>
@@ -433,9 +434,20 @@ async function decide(id, action, fill) {
   stopAlarm();
   if (String(id).startsWith("test-")) { closePop(); toast("Test only: nothing was recorded."); return; }
   const body = new URLSearchParams(fill ? { fill } : {});
-  const r = await fetch(`/api/trades/${id}/${action}`, { method: "POST", body, headers: { "x-desk": "1" } })
-    .then(x => x.json()).catch(() => ({ message: "Could not reach the server." }));
-  closePop(); toast(r.message + (action === "took" ? " Record your exit on the Trades page." : ""));
+  const r = await post(`/api/trades/${id}/${action}`, body);
+  closePop(); toast(r.message + (action === "took" && !r.message.startsWith("Not") ? " When you exit, tap 'I exited' on it in the alerts list." : ""));
+}
+async function post(url, body) {
+  try {
+    const x = await fetch(url, { method: "POST", body, headers: { "x-desk": "1" } });
+    try { return await x.json(); } catch (e) { return { message: `Not recorded: the server answered ${x.status}. Try again, or use the Trades page.` }; }
+  } catch (e) { return { message: "Could not reach the server (network). Check Tailscale, then try again." }; }
+}
+async function exited(id) {
+  const p = prompt("At what premium did you sell? (₹ per unit)");
+  if (p === null || !p.trim()) return;
+  const r = await post(`/api/trades/${id}/close`, new URLSearchParams({ exit: p.trim() }));
+  toast(r.message);
 }
 function took(id) {
   stopAlarm();
@@ -558,6 +570,7 @@ function feed() {
     const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝", driver: "⚖️", notice: "⚠️", news: "📰", paused: "⏸" }[x.kind] || "•";
     const acts = x.kind === "setup" ? (x.status === "open"
       ? `<div class="acts"><button onclick="act('${x.id}','took')">✅ I took it</button><button onclick="act('${x.id}','skip')">⏭ Skipped</button></div>`
+      : x.status === "took" ? `<div class="acts"><span class="m">Marked: took</span> <button onclick="exited('${x.id}')">🏁 I exited</button></div>`
       : `<div class="m">${x.status === "missed" ? "Not actionable now (before the desk started, or the move already happened)" : x.status === "cancelled" ? "Called off: don't take it" : "Marked: " + esc(x.status)}</div>`) : "";
     return `<li class="${fresh && lastMsg > 1 ? "flash" : ""}"><div class="m">${icon} ${tm(x.at)} · ${esc(x.iid)}</div><div class="t">${esc(x.text)}</div>${acts}</li>`;
   }).join("") : '<li class="empty">No alerts yet. Stance changes, level crosses and setups appear here the moment they happen.</li>';
@@ -589,8 +602,9 @@ function hist() {
 }
 
 async function act(id, action) {
-  const r = await fetch(`/api/alerts/${id}/${action}`, { method: "POST" }).then(x => x.json()).catch(() => ({ message: "Could not reach the server." }));
-  alert(r.message);
+  if (action === "took") return took(id);
+  const r = await post(`/api/trades/${id}/${action}`);
+  toast(r.message);
 }
 async function rc(cmd, x) { await fetch(`/api/replay/${cmd}${x ? "?x=" + x : ""}`, { method: "POST" }); }
 

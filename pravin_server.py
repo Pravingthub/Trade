@@ -457,7 +457,8 @@ class Engine:
                 o = r.data["option_plan"]
                 return {"type": "trade", "id": r.id, "demo": self.mode != "live", "headline": r.data["headline"],
                         "side": r.data.get("side"),
-                        "unproven": not r.data.get("validated"),
+                        "unproven": not r.data.get("validated"), "reaction": bool(r.data.get("reaction")),
+                        "context": [x[2:] for x in r.text.splitlines() if x.startswith(("• Indicators", "• Big money"))],
                         "setup": r.data.get("name") or r.data.get("setup"), "at": r.at, "age_s": age,
                         "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
                                   "target": r.data["target"], "instrument": r.data["instrument"]},
@@ -961,6 +962,14 @@ class Engine:
             except Exception as e:                     # Telegram problems never stop the desk
                 print("telegram failed:", e)
         return rec
+
+    def mark_closed(self, aid: str, exit_price: float) -> None:
+        """After you record your exit: the desk shows the trade as closed."""
+        with self.lock:
+            rec = next((r for r in self.alerts if r.id == aid), None)
+            if rec is not None:
+                rec.status = f"closed at {exit_price:,.2f}"
+                self.version += 1
 
     def act(self, aid: str, action: str, fill: float | None = None) -> str:
         """Screen buttons: same journal logging as the Telegram buttons."""
@@ -1468,7 +1477,11 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
     @app.post("/api/alerts/{aid}/{action}")
     def act(aid: str, action: str):
         e = get_engine()
-        return {"message": e.act(aid, action) if e else "Not running."}
+        try:
+            return {"message": e.act(aid, action) if e else "Not running."}
+        except Exception as ex:
+            print("alert action failed:", repr(ex))
+            return {"message": f"Not recorded: {ex}"}
 
     @app.post("/api/replay/{cmd}")
     def replay_ctl(cmd: str, x: float = 60.0):
@@ -1550,20 +1563,30 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
             fill = float(form["fill"].replace(",", "")) if form.get("fill") else None
         except ValueError:
             fill = None
-        if action in ("took", "skip"):
-            if e is not None and any(r.id == sid for r in e.alerts):
-                msg = e.act(sid, action, fill)             # keeps the desk's buttons in step
+        try:
+            if action in ("took", "skip"):
+                if e is not None and any(r.id == sid for r in e.alerts):
+                    msg = e.act(sid, action, fill)             # keeps the desk's buttons in step
+                else:
+                    msg = TR.decide(J.connect(), sid, action, fill=fill)
+            elif action == "reason":
+                msg = TR.set_reason(J.connect(), sid, form.get("reason", ""))
+            elif action == "close":
+                try:
+                    px = float(form.get("exit", "").replace(",", ""))
+                except ValueError:
+                    px = None
+                if px is None:
+                    msg = "Please enter a number."
+                else:
+                    msg = TR.close_mine(J.connect(), sid, px, form.get("notes", ""))
+                    if e is not None and msg.startswith("Recorded"):
+                        e.mark_closed(sid, px)
             else:
-                msg = TR.decide(J.connect(), sid, action, fill=fill)
-        elif action == "reason":
-            msg = TR.set_reason(J.connect(), sid, form.get("reason", ""))
-        elif action == "close":
-            try:
-                msg = TR.close_mine(J.connect(), sid, float(form.get("exit", "").replace(",", "")), form.get("notes", ""))
-            except ValueError:
-                msg = "Please enter a number."
-        else:
-            msg = "Unknown action."
+                msg = "Unknown action."
+        except Exception as ex:                          # say what went wrong instead of a blank server error
+            print("trade action failed:", repr(ex))
+            msg = f"Not recorded: {ex}"
         if request.headers.get("x-desk") == "1":         # the desk's own buttons want the message, not a page
             return JSONResponse({"message": msg})
         return RedirectResponse(f"/trades?msg={quote(msg)}", status_code=303)
