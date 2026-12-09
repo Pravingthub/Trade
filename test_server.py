@@ -889,3 +889,13 @@ def test_ideas_from_before_a_restart_are_kept_and_everything_is_markable(day):
     page = c.get("/ideas").text
     assert "I exited" in page and "/api/ideas" in page
     assert c.get("/api/ideas?day=2026-12-09").json()["day"] == "2026-12-09"
+
+
+def test_ideas_stay_after_the_close(monkeypatch, tmp_path):
+    import pravin_journal as J
+    import pravin_trades as TR
+    monkeypatch.setattr(J, "DB_PATH", tmp_path / "j.db")
+    at = datetime(2026, 12, 9, 13, 45, tzinfo=PS.IST)
+    TR.record(J.connect(), "c1", at, {"instrument": "NIFTY50", "side": "long", "entry": 1.0, "stop": 0.5, "target": 2.0, "qty": 1}, "x")
+    e = PS.Engine({}, "review", con=J.connect(":memory:"))               # the desk after 15:30
+    assert [x["id"] for x in e.ideas(at.replace(hour=16, minute=30))] == ["c1"]

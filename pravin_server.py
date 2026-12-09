@@ -984,12 +984,14 @@ class Engine:
 
     def ideas(self, now: datetime) -> list[dict]:
         """Every trade idea suggested today, newest first, with the market's outcome and what you marked."""
-        if self.con is None:
-            return []
         try:
+            import pravin_journal as J
             import pravin_trades as TR
+            day = now.astimezone(IST).date().isoformat()
+            if self.mode != "live" or self.con is None:     # after the close (or before the login): your saved journal
+                return TR.ideas(J.connect(), day)
             with self.lock:
-                return TR.ideas(self.con, now.astimezone(IST).date().isoformat())
+                return TR.ideas(self.con, day)
         except Exception as e:
             print("ideas list failed:", e)
             return []
@@ -1511,8 +1513,8 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
         import pravin_trades as TR
         d = day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or "") else datetime.now(IST).date().isoformat()
         e = get_engine()
-        rows = e.ideas(datetime.fromisoformat(d + "T12:00:00+05:30")) if e is not None and e.con is not None and e.mode == "live" \
-            else TR.ideas(J.connect(), d)
+        rows = e.ideas(datetime.fromisoformat(d + "T12:00:00+05:30")) if e is not None and e.mode == "live" and \
+            d == datetime.now(IST).date().isoformat() else TR.ideas(J.connect(), d)
         return JSONResponse(json.loads(json.dumps({"day": d, "ideas": rows}, default=float)))
 
     @app.get("/api/state")
