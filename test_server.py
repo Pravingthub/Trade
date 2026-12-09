@@ -835,10 +835,10 @@ def test_every_idea_today_stays_listed_for_marking_later():
     TR.decide(e.con, "a1", "took", fill=850.0)
     assert next(x for x in e.ideas(now) if x["id"] == "a1")["my_entry"] == 850.0
     page = (PS.ROOT / "live_template.html").read_text()
-    assert "Today's trade ideas" in page and "function ideas()" in page
+    assert 'href="/ideas"' in page and "ideascard" not in page          # its own page, off the desk
 
 
-def test_a_taken_trade_stays_on_top_until_you_exit():
+def test_a_taken_trade_never_blocks_the_top_of_the_desk():
     import pravin_journal as J
     import pravin_trades as TR
     e = PS.Engine({}, "live", con=J.connect(":memory:"))
@@ -848,10 +848,44 @@ def test_a_taken_trade_stays_on_top_until_you_exit():
                "setup": "LR-break_down", "name": "Level reaction: broke below Pivot",
                "option_plan": {"symbol": "BANKNIFTY26DEC64300PE", "premium": 854.95, "stop": 812.58, "target": 889.27,
                                "qty": 30, "lot": 30}}, "x")
-    assert e._positions(now) is None
     TR.decide(e.con, "p1", "took", fill=850.0)
-    p = e._action(now, [])
-    assert p["type"] == "position" and "YOU'RE IN 1 TRADE" in p["headline"]
-    assert p["rows"][0]["what"].startswith("BANKNIFTY26DEC64300PE · bought ₹850.00") and "not reached" in p["rows"][0]["market"]
-    TR.close_mine(e.con, "p1", 880.0)
-    assert e._action(now, [])["type"] != "position"
+    assert e._action(now, [])["type"] != "position"          # taken trades live on the ideas page, not on top
+
+
+def test_ideas_from_before_a_restart_are_kept_and_everything_is_markable(day):
+    """9 Dec: the ideas list showed 2 of the day's 8 cards. Cards replayed after a restart are now recorded too
+    (same id, so anything you marked is kept), a skipped idea can be marked taken, and 'I exited' works from any row."""
+    import pravin_journal as J
+    import pravin_trades as TR
+    e, _ = day
+    w = e.watchers["NIFTY50"]
+    con0, mode0 = e.con, e.mode
+    e.con, e.mode, e.catching_up = J.connect(":memory:"), "live", True
+    try:
+        at = datetime(2026, 12, 9, 11, 5, tzinfo=IST)
+        base = {"instrument": "NIFTY50", "side": "short", "entry": 25900.0, "stop": 25930.0, "target": 25850.0, "qty": 65,
+                "setup": "LR-break_down", "name": "Level reaction: broke below Cam L3", "reaction": True}
+        rec = e._alert(w, Alert("setup-LR-x-1105", "setup", "NIFTY: card", at, dict(base)))
+        e.catching_up = False
+        rows = e.ideas(at)
+        assert [r["id"] for r in rows] == [rec.id] and rows[0]["status"] == "open"
+        assert rows[0]["opt_symbol"] and rows[0]["opt_premium"] > 0                    # option priced (estimated)
+        assert TR.decide(e.con, rec.id, "skip") == "Logged as skipped."
+        assert TR.decide(e.con, rec.id, "took", fill=120.0).startswith("Logged as taken")   # changed my mind
+        assert TR.close_mine(e.con, rec.id, 150.0).startswith("Recorded: sold at ₹150.00")
+        e.catching_up = True                                                             # a second restart: marks survive
+        e._alert(w, Alert("setup-LR-x-1105", "setup", "NIFTY: card", at, dict(base)))
+        e.catching_up = False
+        r = e.ideas(at)[0]
+        assert r["status"] == "took" and r["my_exit"] == 150.0
+        # a taken trade never blocks the top: a fresh card still shows there
+        e.con.execute("UPDATE suggestions SET my_net=NULL WHERE id=?", (rec.id,))
+        e._alert(w, Alert("u2", "setup", "NIFTY: new", at + timedelta(minutes=10), {**base, "validated": False}))
+        act = e._action(at + timedelta(minutes=11), [])
+        assert act["type"] != "position"
+    finally:
+        e.con, e.mode, e.catching_up = con0, mode0, False
+    c = TestClient(PS.create_app(lambda: None, password=""))
+    page = c.get("/ideas").text
+    assert "I exited" in page and "/api/ideas" in page
+    assert c.get("/api/ideas?day=2026-12-09").json()["day"] == "2026-12-09"

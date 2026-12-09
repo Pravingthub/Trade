@@ -116,13 +116,24 @@ def get(con, sid):
     return dict(r) if r else None
 
 
+IDEA_COLS = ("id, created_at, instrument, setup, setup_name, side, entry, stop, target, opt_symbol, opt_premium, "
+             "opt_stop, opt_target, opt_qty, status, outcome, outcome_r, outcome_rs, my_entry, my_exit, my_net, my_r")
+
+
+def ideas(con, day: str) -> list[dict]:
+    """Every suggestion of one day, newest first: what the market did and what you marked."""
+    ensure(con)
+    return [dict(r) for r in con.execute(f"SELECT {IDEA_COLS} FROM suggestions WHERE day=? ORDER BY created_at DESC", (day,))]
+
+
 def decide(con, sid: str, action: str, policy=None, paper: bool = True, fill: float | None = None) -> str:
-    """I took it / Skipped. Taking it opens a journal trade with the suggested plan."""
+    """I took it / Skipped. Taking it opens a journal trade with the suggested plan.
+    A skipped idea can still be marked as taken later (you changed your mind, or marked the wrong one)."""
     import pravin_journal as J
     s = get(con, sid)
     if s is None:
         return "Unknown suggestion."
-    if s["status"] != "open":
+    if not (s["status"] == "open" or (s["status"] == "skipped" and action == "took")):
         return f"Already marked as {s['status']}."
     now = datetime.now(IST).isoformat(timespec="seconds")
     if action == "skip":
@@ -135,9 +146,12 @@ def decide(con, sid: str, action: str, policy=None, paper: bool = True, fill: fl
     if s["source"] == "desk" and s.get("opt_symbol") and (fill or s.get("opt_premium")):
         from pravin_quant import RiskPolicy
         e = fill or s["opt_premium"]                          # you bought the option: journal it in premium terms
+        p0 = s.get("opt_premium") or e                        # the plan's stop and target move with your fill price
+        stp = e - (p0 - s["opt_stop"]) if s.get("opt_stop") else e * 0.7
+        tgt = e + (s["opt_target"] - p0) if s.get("opt_target") else e * 1.6
         tid = J.open_trade(con, mode="paper" if paper else "live", instrument=s["opt_symbol"], kind="option",
-                           side="long", entry=e, stop=s["opt_stop"] or max(0.05, e * 0.7),
-                           target=s["opt_target"] or e * 1.6, qty=s["opt_qty"] or 1, setup=s["setup"] or "discretionary",
+                           side="long", entry=e, stop=max(0.05, min(stp, e - 0.05)),
+                           target=max(tgt, e + 0.05), qty=s["opt_qty"] or 1, setup=s["setup"] or "discretionary",
                            validated=bool(s["validated"]), from_alert=True, policy=policy or RiskPolicy(capital=100_000),
                            notes=f"option way of suggestion {sid}")
     elif s["source"] == "desk" and s["entry"] is not None:

@@ -463,9 +463,6 @@ class Engine:
                         "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
                                   "target": r.data["target"], "instrument": r.data["instrument"]},
                         "option": o, "text": r.text}
-        pos = self._positions(now)
-        if pos:
-            return pos
         if info is not None:
             return info
         if self.mode in ("review", "idle"):
@@ -488,28 +485,6 @@ class Engine:
             return {"type": "none", "headline": "⏸ PAUSED · no new trades", "lines": [why] + lines, "why": detail}
         return {"type": "none", "headline": "NO TRADE · here's why" if detail else "NO TRADE · wait",
                 "lines": lines, "why": detail, "now_short": self._now_short(now) if detail else ""}
-
-    OUT_NOW = {"pending": "⏳ the index has not reached the stop or target yet",
-               "target": "✅ the index reached the target: take your profit if you have not",
-               "stop": "❌ the index hit the stop: exit if you are still in",
-               "time": "⏱ 15:15: close it now", "settled": "📒 settled"}
-
-    def _positions(self, now: datetime) -> dict | None:
-        """Ideas you marked as taken and have not closed: shown at the top until you record your exit."""
-        if self.mode != "live":
-            return None
-        mine = [x for x in self.ideas(now) if x["status"] == "took" and x["my_net"] is None]
-        if not mine:
-            return None
-        rows = []
-        for x in mine:
-            what = (f"{x['opt_symbol']} · bought ₹{x['my_entry'] or x['opt_premium'] or 0:,.2f} · stop ₹{x['opt_stop'] or 0:,.2f} · "
-                    f"target ₹{x['opt_target'] or 0:,.2f}" if x.get("opt_symbol") else
-                    f"{(x['side'] or '').upper()} {x['instrument']} from {x['entry']:,.2f} · stop {x['stop']:,.2f} · target {x['target']:,.2f}")
-            rows.append({"id": x["id"], "at": x["created_at"], "what": what, "idea": x["setup_name"] or x["setup"] or "",
-                         "market": self.OUT_NOW.get(x["outcome"], x["outcome"])})
-        return {"type": "position", "headline": f"📌 YOU'RE IN {len(rows)} TRADE{'S' if len(rows) > 1 else ''} · exit by 15:15",
-                "rows": rows}
 
     def _now_short(self, now: datetime) -> str:
         t = now.astimezone(IST).time()
@@ -642,6 +617,14 @@ class Engine:
                 age = 1e9
             waiting = rec is not None and rec.status == "open" and age <= self.ACT_FOR_MIN * 60
             res = TR.track(sg, ts, px)
+            if self.catching_up:                       # replaying the morning: record what happened, no alarms
+                if res:
+                    try:
+                        TR.set_outcome(self.con, sid, res[0], res[1], ts)
+                    except Exception as e:
+                        print("outcome not saved:", e)
+                    self.open_sugg.pop(sid, None)
+                continue
             if res is None and waiting and not sg.get("warned"):
                 d = 1 if sg["side"] == "long" else -1
                 risk = abs(sg["entry"] - sg["stop"]) or 1e-9
@@ -871,8 +854,10 @@ class Engine:
 
     OPT = {"NIFTY50": ("NIFTY", 50, 65), "BANKNIFTY": ("BANKNIFTY", 100, 30)}
 
-    def _option_for(self, w: Watcher, ref: float, d: int, stop: float, target: float, at: datetime) -> dict | None:
-        """The exact option to buy for an index setup, with premium entry, stop and target."""
+    def _option_for(self, w: Watcher, ref: float, d: int, stop: float, target: float, at: datetime,
+                    quote: bool = True) -> dict | None:
+        """The exact option to buy for an index setup, with premium entry, stop and target.
+        quote=False (ideas replayed after a restart): today's price is not that moment's, so the premium is estimated."""
         import pravin_edges as E
         import pravin_trades as TR
         name, step, lot0 = self.OPT.get(w.iid, (w.iid, 50, 1))
@@ -895,9 +880,10 @@ class Engine:
                     near = [r for r in rows if r["expiry"] == expiry]
                     best = min(near, key=lambda r: abs(float(r["strike"]) - ref))
                     strike, symbol, lot = float(best["strike"]), best["tradingsymbol"], int(best.get("lot_size") or lot)
-                    q = self.kite.quote([f"NFO:{symbol}"])[f"NFO:{symbol}"]
-                    ask = next((float(x["price"]) for x in (q.get("depth") or {}).get("sell", []) if x.get("price")), 0.0)
-                    premium, estimated = (ask or float(q.get("last_price") or 0)) or None, False
+                    if quote:
+                        q = self.kite.quote([f"NFO:{symbol}"])[f"NFO:{symbol}"]
+                        ask = next((float(x["price"]) for x in (q.get("depth") or {}).get("sell", []) if x.get("price")), 0.0)
+                        premium, estimated = (ask or float(q.get("last_price") or 0)) or None, False
             except Exception as e:                     # quotes trouble: fall back to an estimate, clearly marked
                 print("option quote failed:", e)
         if expiry is None:                             # estimate: NIFTY's next Tuesday expiry
@@ -967,14 +953,22 @@ class Engine:
                     a.text = TR.trade_text(tag, plan, data, details=a.text, valid_min=self.ACT_FOR_MIN)
                 except Exception as e:
                     print("option plan failed:", e)
+            elif data and self.catching_up and self.mode == "live":
+                try:                                   # an idea from before a restart: the option, premium estimated
+                    d = 1 if data["side"] == "long" else -1
+                    data["option_plan"] = self._option_for(w, data["entry"], d, data["stop"], data["target"], a.at, quote=False)
+                except Exception as e:
+                    print("option plan failed:", e)
         aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
         rec = AlertRec(aid, a.kind, a.text, a.at.isoformat(), w.iid, a.data, "open" if a.kind == "setup" else None)
         self.alerts.appendleft(rec)
-        if a.kind == "setup" and a.data and self.mode == "live" and not self.catching_up and self.con is not None:
-            try:                                       # every exact suggestion is kept, with what happens next
+        if a.kind == "setup" and a.data and self.mode == "live" and self.con is not None:
+            try:                                       # every suggestion is kept, with what happens next; ideas from
+                                                       # before a restart come back too (same id: your marks are kept)
                 import pravin_trades as TR
-                TR.record(self.con, aid, a.at, {**a.data, "context": self._moment(w, a)}, a.text)
-                self.open_sugg[aid] = {**a.data, "id": aid}
+                new = TR.record(self.con, aid, a.at, {**a.data, "context": self._moment(w, a)}, a.text)
+                if new or not self.catching_up:        # an idea already finished before the restart is not followed again
+                    self.open_sugg[aid] = {**a.data, "id": aid}
             except Exception as e:
                 print("suggestion not recorded:", e)
         if self.tg is not None:
@@ -994,13 +988,8 @@ class Engine:
             return []
         try:
             import pravin_trades as TR
-            TR.ensure(self.con)
-            rows = self.con.execute(
-                "SELECT id, created_at, instrument, setup, setup_name, side, entry, stop, target, opt_symbol, opt_premium, "
-                "opt_stop, opt_target, opt_qty, status, outcome, outcome_r, outcome_rs, my_entry, my_exit, my_net, my_r "
-                "FROM suggestions WHERE day=? ORDER BY created_at DESC LIMIT 100",
-                (now.astimezone(IST).date().isoformat(),)).fetchall()
-            return [dict(r) for r in rows]
+            with self.lock:
+                return TR.ideas(self.con, now.astimezone(IST).date().isoformat())
         except Exception as e:
             print("ideas list failed:", e)
             return []
@@ -1020,7 +1009,7 @@ class Engine:
             rec = next((r for r in self.alerts if r.id == aid), None)
             if rec is None or rec.kind != "setup":
                 return "Unknown alert."
-            if rec.status != "open":
+            if rec.status not in ("open", "missed") and not (rec.status == "skipped" and action == "took"):
                 return f"Already marked as {rec.status}."
             import pravin_trades as TR
             if self.con is not None and TR.get(self.con, aid):           # a recorded suggestion: one place for decisions
@@ -1134,7 +1123,8 @@ class Engine:
             return {"mode": self.mode, "action": action, "kite_key": self.kite_key, "review_day": str(self.review_day) if self.review_day else None,
                     "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
                     "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
-                    "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g, "ideas": self.ideas(now),
+                    "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
+                    "ideas_count": len(self.ideas(now)),
                     "derivs_simulated": bool(derivs.get("simulated")), "context": self._context(),
                     "health": getattr(self, "health", None)}
 
@@ -1480,7 +1470,7 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
     def _safe_next(nxt: str) -> str:
         if re.fullmatch(r"/\?test=[a-z]+", nxt or ""):
             return nxt
-        return nxt if nxt in ("/", "/kite/login", "/setup", "/summary", "/trades", "/lab") else "/"
+        return nxt if nxt in ("/", "/kite/login", "/setup", "/summary", "/trades", "/ideas", "/lab") else "/"
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form(next: str = "/"):
@@ -1510,6 +1500,20 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
     def desk():
         # never kept by the phone: after an update the app always shows the new desk
         return HTMLResponse((ROOT / "live_template.html").read_text(), headers={"Cache-Control": "no-store"})
+
+    @app.get("/ideas", response_class=HTMLResponse)
+    def ideas_page():
+        return HTMLResponse((ROOT / "ideas_template.html").read_text(), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/ideas")
+    def ideas_api(day: str = ""):
+        import pravin_journal as J
+        import pravin_trades as TR
+        d = day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or "") else datetime.now(IST).date().isoformat()
+        e = get_engine()
+        rows = e.ideas(datetime.fromisoformat(d + "T12:00:00+05:30")) if e is not None and e.con is not None and e.mode == "live" \
+            else TR.ideas(J.connect(), d)
+        return JSONResponse(json.loads(json.dumps({"day": d, "ideas": rows}, default=float)))
 
     @app.get("/api/state")
     def state():

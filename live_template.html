@@ -40,7 +40,6 @@ button{font:inherit;font-size:12.5px;border:1px solid var(--line);background:var
 button.on{border-color:var(--cpr);color:var(--cpr)}
 main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px;grid-template-columns:repeat(12,minmax(0,1fr))}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
-.ideas td,.ideas th{padding:6px 8px;border-bottom:1px solid var(--line, #2a2f38);vertical-align:top}.ideas button{padding:6px 10px}
 .c8{grid-column:span 8}.c6{grid-column:span 6}.c4{grid-column:span 4}.c5{grid-column:span 5}.c3{grid-column:span 3}.c12{grid-column:span 12}
 @media (max-width:1100px){.c4,.c5,.c3{grid-column:span 6}.c8{grid-column:span 12}}
 .drow{display:grid;grid-template-columns:minmax(0,1.3fr) auto minmax(60px,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
@@ -142,12 +141,11 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
   <span class="meta num" id="clock"></span>
   <span class="meta" id="phase"></span>
   <span class="ctl" id="ctl"></span>
-  <nav class="meta navl"><a href="/trades"><b>Trades</b></a> · <a href="/kite/login">Zerodha login</a> · <a href="/setup">Setup</a> · <a href="/lab">Lab</a> · <a href="/summary">Summary</a> · <a href="#" id="themebtn" onclick="cycleTheme();return false">🌓 Auto</a></nav>
+  <nav class="meta navl"><a href="/ideas"><b>Today's ideas</b> <span id="navideas"></span></a> · <a href="/trades">Trades</a> · <a href="/kite/login">Zerodha login</a> · <a href="/setup">Setup</a> · <a href="/lab">Lab</a> · <a href="/summary">Summary</a> · <a href="#" id="themebtn" onclick="cycleTheme();return false">🌓 Auto</a></nav>
 </header>
 <main>
   <section class="card c12 act" id="action"></section>
   <section class="card c12" id="banner" hidden></section>
-  <section class="card c12" id="ideascard"><div class="ph"><h2>Today's trade ideas</h2><span class="meta" id="ideasm"></span></div><div class="pb" id="ideas" style="overflow-x:auto"></div></section>
   <section class="card c12" id="ctxcard"><div class="ph"><h2 id="ctxh">Today · events · news · global</h2><span class="meta" id="ctxm"></span></div>
     <div class="pb ctx"><div><h3>📅 Events &amp; expiry</h3><div id="cev"></div></div>
       <div><h3>📰 News</h3><ul class="nlist" id="cnews"></ul></div>
@@ -194,7 +192,7 @@ function render() {
   else if (S.mode === "review") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed. This is the <b>last session</b>, rebuilt from Zerodha's real 5-minute candles: chart, levels, stance changes and the alerts it would have sent. Order flow, drivers and live alerts appear when the desk goes live at 09:10 on the next trading day (after your Zerodha login).</div>`; }
   else if (S.mode === "idle") { b.hidden = false; b.innerHTML = `<div class="pb muted">Market closed or not logged in to Zerodha yet. The live desk starts at 09:10 once you have logged in.</div>`; }
   else b.hidden = true;
-  action(); tiles(); chart(); now(); drivers(); feed(); ideas(); of(); dv(); hist(); ctxPanel();
+  action(); tiles(); chart(); now(); drivers(); feed(); navIdeas(); of(); dv(); hist(); ctxPanel();
 }
 // ---------------------------------------------------------------- today: events, news, global
 function healthRow() {                               // System health: one dot per check, red ones first
@@ -400,11 +398,6 @@ function action() {
       $("pop").innerHTML = `<section class="card act trade">${tradeCard(a, true)}</section>`; $("pop").hidden = false;
       alarm(a.side === "short" ? "r" : "g"); flashTitle();
     }
-  } else if (a.type === "position") {                // you marked a trade as taken: it stays on top until you exit
-    el.innerHTML = `<div class="pb"><div class="big">${esc(a.headline)}</div>${a.rows.map(r => `
-      <div style="margin-top:10px;font-size:17px;line-height:1.5"><b>${esc(r.what)}</b>
-      <div class="muted">${tm(r.at)} · ${esc(r.idea)}</div><div>${esc(r.market)}</div>
-      <div class="btns"><button class="go" onclick="exited('${r.id}')">🏁 I exited</button></div></div>`).join("")}</div>`;
   } else if (a.type === "notice" && a.style === "info") {   // information only: amber, one soft tone, no popup
     el.className = "card c12 act notice info";
     el.innerHTML = `<div class="pb"><div class="big">${esc(a.headline)}</div><div style="font-size:17px;margin-top:6px;line-height:1.5">${String(a.lines[0] || "").split(" · ").map(esc).join("<br>")}</div></div>`;
@@ -442,7 +435,7 @@ async function decide(id, action, fill) {
   if (String(id).startsWith("test-")) { closePop(); toast("Test only: nothing was recorded."); return; }
   const body = new URLSearchParams(fill ? { fill } : {});
   const r = await post(`/api/trades/${id}/${action}`, body);
-  closePop(); toast(r.message + (action === "took" && !r.message.startsWith("Not") ? " When you exit, tap 'I exited' on it in the alerts list." : ""));
+  closePop(); toast(r.message + (!r.message.startsWith("Not") && action === "skip" ? " Moved to Today's ideas." : "") + (action === "took" && !r.message.startsWith("Not") ? " Moved to Today's ideas: tap 'I exited' there when you sell." : ""));
 }
 async function post(url, body) {
   try {
@@ -569,30 +562,7 @@ function drivers() {
     <div class="row"><span class="muted">India VIX</span><span class="num">${d.vix == null ? (S.mode === "replay" ? "not in the demo" : "—") : f(d.vix)}</span></div>`;
 }
 
-const OUTC = { pending: "⏳ open", target: "✅ target", stop: "❌ stop", time: "⏱ 15:15", settled: "📒 settled" };
-function ideas() {
-  const L = S.ideas || [];
-  const mine = L.filter(x => x.status === "took"), done = mine.filter(x => x.my_net != null);
-  const net = done.reduce((a, x) => a + x.my_net, 0);
-  $("ideasm").textContent = L.length ? `${L.length} today · you took ${mine.length}` + (done.length ? ` · your result ₹${f(net, 0)}` : "") : "";
-  if (!L.length) { $("ideas").innerHTML = '<p class="empty">No trade ideas yet today. Every one stays here so you can mark it later.</p>'; return; }
-  const rows = L.map(x => {
-    const opt = x.opt_symbol ? `${esc(x.opt_symbol)}<div class="muted">buy ₹${f(x.opt_premium)} · stop ₹${f(x.opt_stop)} · target ₹${f(x.opt_target)}</div>`
-      : `${esc((x.side || "").toUpperCase())} ${f(x.entry)}<div class="muted">stop ${f(x.stop)} · target ${f(x.target)}</div>`;
-    const mkt = (OUTC[x.outcome] || esc(x.outcome)) + (x.outcome_r != null ? ` <span class="num ${x.outcome_r >= 0 ? "bull" : "bear"}">${x.outcome_r >= 0 ? "+" : ""}${f(x.outcome_r)}R</span>` : "");
-    let you, btn = "";
-    if (x.status === "open") { you = '<span class="muted">not marked</span>';
-      btn = `<button class="go" onclick="took('${x.id}')">I took it</button> <button onclick="skipIt('${x.id}')">Skip</button>`; }
-    else if (x.status === "took" && x.my_net == null) { you = `took${x.my_entry ? " at ₹" + f(x.my_entry) : ""}`;
-      btn = `<button onclick="exited('${x.id}')">🏁 I exited</button>`; }
-    else if (x.status === "took") you = `took ₹${f(x.my_entry)} → ₹${f(x.my_exit)} · <span class="num ${x.my_net >= 0 ? "bull" : "bear"}">₹${f(x.my_net, 0)}</span>`;
-    else you = esc(x.status);
-    return `<tr><td class="num">${tm(x.created_at)}</td><td>${esc(x.instrument || "")}<div class="muted">${esc(x.setup_name || x.setup || "")}</div></td>
-      <td>${opt}</td><td>${mkt}</td><td>${you}</td><td style="white-space:nowrap">${btn}</td></tr>`;
-  }).join("");
-  $("ideas").innerHTML = `<table class="ideas" style="width:100%;border-collapse:collapse;font-size:14px"><tr class="muted"><th align="left">Time</th><th align="left">Idea</th><th align="left">Trade</th><th align="left">Market</th><th align="left">You</th><th></th></tr>${rows}</table>`;
-}
-async function skipIt(id) { const r = await post(`/api/trades/${id}/skip`); toast(r.message); }
+function navIdeas() { const n = S.ideas_count || 0; $("navideas").textContent = n ? `(${n})` : ""; }
 
 function feed() {
   const a = S.alerts || [];
