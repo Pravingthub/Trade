@@ -312,7 +312,8 @@ def page_html(con, message: str = "") -> str:
             out += f" ({r['outcome_r']:+.2f}R" + (f", ₹{r['outcome_rs']:,.0f}" if r["outcome_rs"] is not None else "") + ")"
         act = ""
         if r["status"] == "open":
-            act = (f"<form method='post' action='/api/trades/{r['id']}/took' style='display:inline'><button class='go'>I took it</button></form> "
+            act = (f"<form method='post' action='/api/trades/{r['id']}/took' style='display:inline'>"
+                   f"<input name='fill' inputmode='decimal' placeholder='my buy price'> <button class='go'>I took it</button></form> "
                    f"<form method='post' action='/api/trades/{r['id']}/skip' style='display:inline'><button>Skipped</button></form>")
         elif r["status"] == "took" and r["my_net"] is None:
             label = ("My result in ₹ (− for a loss)" if r["source"] in ("condor", "straddle") else

@@ -963,6 +963,23 @@ class Engine:
                 print("telegram failed:", e)
         return rec
 
+    def ideas(self, now: datetime) -> list[dict]:
+        """Every trade idea suggested today, newest first, with the market's outcome and what you marked."""
+        if self.con is None:
+            return []
+        try:
+            import pravin_trades as TR
+            TR.ensure(self.con)
+            rows = self.con.execute(
+                "SELECT id, created_at, instrument, setup, setup_name, side, entry, stop, target, opt_symbol, opt_premium, "
+                "opt_stop, opt_target, opt_qty, status, outcome, outcome_r, outcome_rs, my_entry, my_exit, my_net, my_r "
+                "FROM suggestions WHERE day=? ORDER BY created_at DESC LIMIT 100",
+                (now.astimezone(IST).date().isoformat(),)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            print("ideas list failed:", e)
+            return []
+
     def mark_closed(self, aid: str, exit_price: float) -> None:
         """After you record your exit: the desk shows the trade as closed."""
         with self.lock:
@@ -1092,7 +1109,7 @@ class Engine:
             return {"mode": self.mode, "action": action, "kite_key": self.kite_key, "review_day": str(self.review_day) if self.review_day else None,
                     "speed": self.speed, "paused": self.paused, "clock": now.isoformat(timespec="seconds"),
                     "tick_age_s": age, "phase": S.phase(now), "version": self.version, "instruments": inst,
-                    "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g,
+                    "alerts": [r.__dict__ for r in list(self.alerts)[:40]], "guard": g, "ideas": self.ideas(now),
                     "derivs_simulated": bool(derivs.get("simulated")), "context": self._context(),
                     "health": getattr(self, "health", None)}
 

@@ -816,3 +816,23 @@ def test_took_and_exit_work_from_another_thread_and_errors_come_back_as_messages
     assert r.status_code == 200 and r.json()["message"] == "Not recorded: guard says stop"
     page = (PS.ROOT / "live_template.html").read_text()
     assert "I exited" in page and "LEVEL REACTION · your call" in page
+
+
+def test_every_idea_today_stays_listed_for_marking_later():
+    import pravin_journal as J
+    import pravin_trades as TR
+    e = PS.Engine({}, "live", con=J.connect(":memory:"))
+    now = datetime(2026, 12, 9, 13, 40, tzinfo=PS.IST)
+    for k, (sid, sym) in enumerate((("a1", "BANKNIFTY26DEC64300PE"), ("a2", "NIFTY26DEC25700CE"))):
+        TR.record(e.con, sid, now - timedelta(minutes=40 - 10 * k),
+                  {"instrument": "BANKNIFTY", "side": "short", "entry": 64308.0, "stop": 64394.0, "target": 64238.0, "qty": 30,
+                   "setup": "LR-break_down", "name": "Level reaction: broke below Pivot",
+                   "option_plan": {"symbol": sym, "premium": 854.95, "stop": 812.58, "target": 889.27, "qty": 30, "lot": 30}}, "x")
+    TR.record(e.con, "old", now - timedelta(days=1), {"instrument": "NIFTY50", "side": "long", "entry": 1.0, "stop": 0.5,
+                                                       "target": 2.0, "qty": 1}, "x")
+    got = e.ideas(now)
+    assert [x["id"] for x in got] == ["a2", "a1"] and got[1]["opt_symbol"] == "BANKNIFTY26DEC64300PE"
+    TR.decide(e.con, "a1", "took", fill=850.0)
+    assert next(x for x in e.ideas(now) if x["id"] == "a1")["my_entry"] == 850.0
+    page = (PS.ROOT / "live_template.html").read_text()
+    assert "Today's trade ideas" in page and "function ideas()" in page
