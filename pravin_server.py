@@ -283,6 +283,45 @@ _BRIEF = [
 ]
 
 
+BULL_BUILD = {"long build-up": 1, "short covering": 1, "short build-up": -1, "long unwinding": -1}
+
+
+def big_money_line(derivs: dict, iid: str, d: int) -> tuple[str, dict]:
+    """Where the large players lean, in one card line: futures build-up, PCR, fresh writing, FII positioning.
+    Each item is marked with you (✓) or against you (✗). Context only."""
+    i = (derivs.get("indices") or {}).get(iid) or {}
+    parts, info, score = [], {}, 0
+
+    def mark(sign, text):
+        nonlocal score
+        if sign:
+            score += 1 if sign == d else -1
+        parts.append(("✓ " if sign == d else "✗ " if sign else "") + text)
+    fv = i.get("futures") or {}
+    if fv.get("available") and fv.get("buildup") in BULL_BUILD:
+        info["futures"] = fv["buildup"]
+        mark(BULL_BUILD[fv["buildup"]], f"futures {fv['buildup']}")
+    ch = i.get("chain") or {}
+    if ch.get("available") and ch.get("pcr") is not None:
+        p = float(ch["pcr"])
+        info["pcr"] = p
+        mark(1 if p >= 1.2 else -1 if p <= 0.8 else 0, f"PCR {p:.2f}")
+        fc, fp = ch.get("fresh_call_writing"), ch.get("fresh_put_writing")
+        if fc or fp:
+            info["fresh_calls"], info["fresh_puts"] = fc, fp
+            parts.append("fresh writing " + " · ".join(x for x in (f"calls {fc:,.0f}" if fc else "", f"puts {fp:,.0f}" if fp else "") if x))
+    f = derivs.get("fii") or {}
+    if f.get("available") and f.get("fut_long_pct") is not None:
+        lp = float(f["fut_long_pct"])
+        info["fii_long_pct"] = lp
+        mark(1 if lp >= 60 else -1 if lp <= 40 else 0, f"FII futures {lp:.0f}% long")
+    if not parts:
+        return "", {}
+    info["score"] = score
+    lean = "with you" if score > 0 else "against you" if score < 0 else "mixed"
+    return f"Big money ({lean}): " + " · ".join(parts), info
+
+
 def _brief(rule: str) -> str:
     for pat, rep in _BRIEF:
         m = re.match(pat, rule)
@@ -349,6 +388,7 @@ class Engine:
     recorder: object = None                           # live: pravin_ticks.Recorder
     drivers: DR.Drivers = field(default_factory=DR.Drivers)
     fut_last: dict = field(default_factory=dict)      # index iid -> latest futures price
+    fut_vwap: dict = field(default_factory=dict)      # index iid -> futures VWAP today (exchange average price)
     vix: float | None = None
     _drv_checked: dict = field(default_factory=dict)
     speed: float = 1.0
@@ -791,6 +831,8 @@ class Engine:
             self.of_rows[name].append(T.flatten(tick))
             if name in self.futures and tick.get("last_price"):
                 self.fut_last[self.futures[name]] = float(tick["last_price"])
+                if tick.get("average_traded_price"):   # the futures' VWAP for the day, from the exchange
+                    self.fut_vwap[self.futures[name]] = float(tick["average_traded_price"])
             if self.recorder is not None:
                 try:
                     self.recorder.write(name, tick)
@@ -854,6 +896,9 @@ class Engine:
     def _alert(self, w: Watcher, a: Alert) -> AlertRec:
         if a.kind == "setup" and self.mode == "live" and not self.catching_up:
             why = self._paused(a.at)
+            if why and (a.data or {}).get("reaction"):  # level reactions are never held back: warned instead
+                a.text = f"⚠️ News pause active ({why}): extra risk. " + a.text
+                why = None
             if why:                                    # news-driven swings are not setups: no trade card
                 text = f"⏸ Trade idea held back: {why}. It was: {a.text[:160]}"
                 rec = AlertRec(hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10], "paused", text,
@@ -871,12 +916,26 @@ class Engine:
             if dl:
                 a.text += "\n• " + dl
             data = a.data or {}
+            try:                                       # indicators and big-money positioning: context, never a filter
+                import pravin_ind as I
+                d_ = 1 if data.get("side") == "long" else -1
+                it, info = I.card_line(w.indicators_now(), d_, self.fut_last.get(w.iid), self.fut_vwap.get(w.iid))
+                if it:
+                    a.text += "\n• " + it
+                bm, bmi = big_money_line((self.derivs_fn() if self.derivs_fn else {}) or {}, w.iid, d_)
+                if bm:
+                    a.text += "\n• " + bm
+                if data:
+                    data["indicators"], data["big_money"] = info, bmi
+            except Exception as e:
+                print("indicator line failed:", e)
             if data and not self.catching_up:
                 try:
                     d = 1 if data["side"] == "long" else -1
                     plan = self._option_for(w, data["entry"], d, data["stop"], data["target"], a.at)
                     data["option_plan"], data["headline"] = plan, plan["headline"]
                     tag = ("🟢 DEMO TRADE (simulated day)" if self.mode != "live" else "🟢 TRADE NOW" if data.get("validated")
+                           else "🟡 LEVEL REACTION · your call (untested)" if data.get("reaction")
                            else "🟡 UNPROVEN · PAPER TRADE (not tested, your call)")
                     import pravin_trades as TR
                     a.text = TR.trade_text(tag, plan, data, details=a.text, valid_min=self.ACT_FOR_MIN)
@@ -972,12 +1031,26 @@ class Engine:
             if ch.get("support"):
                 walls["Put wall"] = float(ch["support"][0]["strike"])
             self.__dict__.setdefault("_walls", {})[iid] = walls
+            w.extra_levels = walls                     # OI walls join the level-reaction levels
             if ch.get("resistance"):
                 lines.append({"name": "Call wall", "price": float(ch["resistance"][0]["strike"]), "oi": True})
             if ch.get("support"):
                 lines.append({"name": "Put wall", "price": float(ch["support"][0]["strike"]), "oi": True})
+        overlays = {}
+        try:                                           # EMA 9/21, Supertrend for the finished candles; switchable on the desk
+            f = w.indicator_frame()
+            if f is not None and len(f):
+                f = f.iloc[-75:]
+                clean = lambda xs: [None if x != x else round(float(x), 2) for x in xs]   # noqa: E731
+                overlays = {"ema9": clean(f["ema9"]), "ema21": clean(f["ema21"]), "st": clean(f["st_line"]),
+                            "st_dir": [int(x) if x == x else 0 for x in f["st_dir"]]}
+            fl, fv, px = self.fut_last.get(iid), self.fut_vwap.get(iid), (self.prices.get(iid) or {}).get("price")
+            if fl and fv and px:                       # the futures VWAP in index points (minus today's premium)
+                overlays["vwap"] = round(fv - (fl - px), 2)
+        except Exception as e:
+            print("chart overlays failed:", e)
         return {"bars": [{"t": b["ts"].isoformat(), "o": b["open"], "h": b["high"], "l": b["low"], "c": b["close"]}
-                         for b in bars], "cpr": [float(c.bottom), float(c.top)], "lines": lines}
+                         for b in bars], "cpr": [float(c.bottom), float(c.top)], "lines": lines, "overlays": overlays}
 
     def state(self) -> dict:
         import pravin_market as M
@@ -1048,6 +1121,7 @@ def replay_engine(day: date | None = None, speed: float = 60.0) -> tuple[Engine,
         watchers[iid] = Watcher(iid, s.p.instrument(iid).symbol, daily[daily.index < day], day, set(), guard,
                                 None, show_unvalidated=True)
         b5 = s.p.get_historical_candles(iid, "5minute")
+        watchers[iid].history = b5[b5.index.tz_convert(IST).date < day].iloc[-300:]
         bars[iid] = b5[b5.index.tz_convert(IST).date == day]
     fb = s.p.get_historical_candles("NIFTYFUT", "5minute")
     bars["NIFTYFUT"] = fb[fb.index.tz_convert(IST).date == day]
@@ -1103,6 +1177,7 @@ async def run_replay(e: Engine, ticks: list, tick_seconds: float = 30.0, loop_fo
         with e.lock:
             e.watchers, e.alerts, e.of_rows, e.prices = fresh.watchers, fresh.alerts, fresh.of_rows, fresh.prices
             e.derivs_fn, e.drivers, e.fut_last, e._drv_checked = fresh.derivs_fn, fresh.drivers, fresh.fut_last, {}
+            e.fut_vwap = fresh.fut_vwap
         ticks = ticks2
 
 
@@ -1138,6 +1213,11 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
         watchers[iid] = Watcher(iid, DEFAULT_INSTRUMENTS[iid][1], daily[daily.index < today], today,
                                 validated, guard, store.meta().get("lot_sizes", {}).get(iid),
                                 show_unvalidated=True)       # untested setups come labelled UNPROVEN
+        try:                                       # yesterday's candles warm the indicators up
+            i5 = store.load(iid, "5minute")
+            watchers[iid].history = i5[i5.index.tz_convert(IST).date < today].iloc[-300:]
+        except Exception as ex:
+            print("indicator warm-up unavailable:", ex)
         routes[tok] = ("index", iid)
     nfo = kite.instruments("NFO")
     futures = {}
@@ -1191,6 +1271,7 @@ def last_session_engine(store=None) -> Engine | None:
         validated |= LAB.candidates(iid)
         watchers[iid] = Watcher(iid, DEFAULT_INSTRUMENTS[iid][1], daily[daily.index < day], day, validated, guard,
                                 store.meta().get("lot_sizes", {}).get(iid))
+        watchers[iid].history = i5[i5.index.tz_convert(IST).date < day].iloc[-300:]
         bars[iid] = i5[i5.index.tz_convert(IST).date == day]
     e = Engine(watchers, "review", con=J.connect(":memory:"), policy=policy, derivs_fn=M.load)
     e.catch_up(bars, prefix="")

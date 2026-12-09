@@ -152,7 +152,7 @@ button.kite{background:#387ed1;border-color:#387ed1;color:#fff;font-weight:700}
       <div><h3>🌍 Global overnight</h3><div id="cgl"></div></div></div>
     <div class="pb" id="hrow" style="border-top:1px solid var(--line);padding-top:10px;font-size:13px" hidden></div></section>
   <div class="c6" id="tiles" style="display:contents"></div>
-  <section class="card c8"><div class="ph"><h2 id="chh">Chart · 5-min</h2><span class="meta">updates every second · CPR band shaded</span></div><div class="pb" id="chart" style="padding:8px"></div></section>
+  <section class="card c8"><div class="ph"><h2 id="chh">Chart · 5-min</h2><span class="meta">CPR band shaded · <label><input type="checkbox" id="ov-ema" onchange="ovSave()"> EMA 9/21</label> <label><input type="checkbox" id="ov-st" onchange="ovSave()"> Supertrend</label> <label><input type="checkbox" id="ov-vwap" onchange="ovSave()"> VWAP</label></span></div><div class="pb" id="chart" style="padding:8px"></div></section>
   <section class="card c4"><div class="ph"><h2 id="nowh">Now</h2><span class="tag t-n" id="stance">—</span></div><div class="pb" id="now"></div></section>
   <section class="card c6"><div class="ph"><h2 id="drh">Drivers</h2><span class="meta" id="drsim"></span></div><div class="pb" id="drv"></div></section>
   <section class="card c6"><div class="ph"><h2>Alerts</h2><span class="meta" id="acount"></span></div><div class="pb"><ul class="feed" id="feed"></ul></div></section>
@@ -482,6 +482,17 @@ function now() {
   }).join("") + `</div>`;
 }
 
+function ovSave() {
+  try { localStorage.setItem("vr-ov", JSON.stringify(["ema", "st", "vwap"].filter(k => $("ov-" + k).checked))); } catch (e) {}
+  chart();
+}
+function ovLoad() {
+  let on = ["ema", "vwap"];
+  try { const s = localStorage.getItem("vr-ov"); if (s) on = JSON.parse(s); } catch (e) {}
+  ["ema", "st", "vwap"].forEach(k => { const el = $("ov-" + k); if (el) el.checked = on.includes(k); });
+}
+setTimeout(ovLoad, 0);
+
 function chart() {
   const i = cur(); if (!i || !i.chart) { $("chart").innerHTML = '<p class="empty">Waiting for the first candle.</p>'; return; }
   $("chh").textContent = "Chart · " + i.name + " · 5-min";
@@ -505,6 +516,15 @@ function chart() {
     const x = k * bw + bw / 2, col = b.c >= b.o ? bull : bear, top = y(Math.max(b.o, b.c)), h = Math.max(1, Math.abs(y(b.o) - y(b.c)));
     g += `<line x1="${x}" x2="${x}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${col}"/><rect x="${x - bw * 0.35}" y="${top}" width="${bw * 0.7}" height="${h}" fill="${col}"${k === bars.length - 1 ? ' opacity="0.65"' : ""}/>`;
   });
+  const ov = c.overlays || {}, on = k => { const el = $("ov-" + k); return el && el.checked; };
+  const path = (vals, off) => { let d = "", pen = false; vals.forEach((v, k) => { const j = k + off; if (v == null || v < lo || v > hi) { pen = false; return; } d += (pen ? "L" : "M") + (j * bw + bw / 2).toFixed(1) + " " + y(v).toFixed(1) + " "; pen = true; }); return d; };
+  if (on("ema") && ov.ema9) { const off = bars.length - ov.ema9.length;
+    g += `<path d="${path(ov.ema9, off)}" fill="none" stroke="#3b82f6" stroke-width="1.4"/><path d="${path(ov.ema21, off)}" fill="none" stroke="#f59e0b" stroke-width="1.4"/>`; }
+  if (on("st") && ov.st) { const off = bars.length - ov.st.length;
+    ov.st.forEach((v, k) => { const j = k + off, nx = ov.st[k + 1]; if (v == null || nx == null || ov.st_dir[k] !== ov.st_dir[k + 1]) return;
+      g += `<line x1="${j * bw + bw / 2}" x2="${(j + 1) * bw + bw / 2}" y1="${y(v)}" y2="${y(nx)}" stroke="${ov.st_dir[k] > 0 ? bull : bear}" stroke-width="2" opacity="0.8"/>`; }); }
+  if (on("vwap") && ov.vwap != null && ov.vwap > lo && ov.vwap < hi) {
+    g += `<line x1="0" x2="${W - padR}" y1="${y(ov.vwap)}" y2="${y(ov.vwap)}" stroke="#a855f7" stroke-width="1.4"/><text x="4" y="${y(ov.vwap) - 3}" font-size="10" fill="#a855f7">VWAP ${f(ov.vwap, 0)}</text>`; }
   const last = bars[bars.length - 1], yl = y(last.c);
   g += `<line x1="0" x2="${W - padR}" y1="${yl}" y2="${yl}" stroke="${ink}" stroke-width="0.8" opacity="0.6"/><rect x="${W - padR + 2}" y="${yl - 9}" width="${padR - 4}" height="18" rx="3" fill="${ink}"/><text x="${W - padR + 6}" y="${yl + 4}" font-size="11" font-weight="700" fill="${css("--bg")}">${f(last.c)}</text>`;
   [0, Math.floor(bars.length / 2), bars.length - 1].forEach(k => { if (bars[k]) g += `<text x="${k * bw}" y="${H - 4}" font-size="10" fill="${dim}">${new Date(bars[k].t).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })}</text>`; });

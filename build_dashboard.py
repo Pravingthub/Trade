@@ -325,6 +325,13 @@ def build(out: Path, provider: str = "fixture", news_db: Path | None = None, jou
     derivs = demo_derivs(s, instruments, as_of) if s.p.data_mode.value == "simulated" else MK.load()
     for e in instruments:
         e["derivs_lines"] = MK.summary_lines(derivs, e["meta"]["id"]) if derivs else []
+        try:                                       # two-day CPR, NR7 / inside day, Camarilla, weekly / monthly / virgin CPR
+            import pravin_ind as IND
+            dd = BT._date_index(s.p.get_historical_candles(e["meta"]["id"], "day"))
+            e["level_lines"] = IND.morning_lines(dd, as_of, e["meta"]["id"])
+        except Exception as ex:
+            print("morning level lines failed:", ex)
+            e["level_lines"] = []
     data = {
         "derivs": derivs,
         "status": {"provider": s.p.name, "data_mode": s.p.data_mode.value, "next_session": s.next_session().isoformat(),

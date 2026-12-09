@@ -200,6 +200,7 @@ def plan_message(data: dict) -> str:
             L.append(f"Cross-check: {p['cross_check']['text']}")
         if not (data.get("derivs") or {}).get("simulated"):
             L += [f"· {x}" for x in inst.get("derivs_lines", [])[:5]]
+        L += [f"· {x}" for x in inst.get("level_lines", [])[:3]]
         for c in p["cases"]:
             if c["direction"] == "WAIT":
                 L.append(f"• Opens inside: {c['trigger']}.")

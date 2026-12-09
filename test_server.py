@@ -759,3 +759,33 @@ def test_stance_weakening_after_a_close_below_the_opening_range(day):
     finally:
         w.stance.stance = st0
         w.builder.done, w.ctx = saved
+
+
+def test_level_reaction_cards_are_not_held_back_by_a_news_pause(day):
+    import pravin_live as L
+    e, _ = day
+    e.mode, e.catching_up, e.tg = "live", False, None
+    e._paused = lambda at: "Fed headline at 11:07, new ideas paused until 11:46"
+    w = e.watchers["BANKNIFTY"]
+    t = datetime(2026, 12, 9, 11, 20, tzinfo=IST)
+    a = L.Alert("setup-LR-break_down-CPR bottom-1120", "setup", "BANKNIFTY: LEVEL REACTION (untested idea, your call): x", t)
+    a.data = {"instrument": "BANKNIFTY", "side": "short", "entry": 64233.0, "stop": 64300.0, "target": 64098.0, "qty": 30,
+              "setup": "LR-break_down", "validated": False, "kind": "future", "name": "Level reaction", "reaction": True}
+    rec = e._alert(w, a)
+    assert rec.kind == "setup" and rec.status == "open" and "News pause active" in rec.text
+    b = L.Alert("setup-CPR-REJECTION", "setup", "BANKNIFTY: a normal setup", t)
+    b.data = {**a.data, "reaction": False, "setup": "CPR-REJECTION"}
+    assert e._alert(w, b).kind == "paused"                      # ordinary setups are still held back
+
+
+def test_big_money_line_marks_each_item_with_or_against():
+    import pravin_server as SV
+    d = {"indices": {"NIFTY50": {"futures": {"available": True, "buildup": "short build-up"},
+                                 "chain": {"available": True, "pcr": 0.7, "fresh_call_writing": 25500, "fresh_put_writing": None}}},
+         "fii": {"available": True, "fut_long_pct": 30.0}}
+    t, info = SV.big_money_line(d, "NIFTY50", -1)
+    assert t.startswith("Big money (with you):") and "✓ futures short build-up" in t and "✓ PCR 0.70" in t
+    assert "fresh writing calls 25,500" in t and info["score"] == 3
+    t, info = SV.big_money_line(d, "NIFTY50", 1)
+    assert "against you" in t and info["score"] == -3
+    assert SV.big_money_line({}, "NIFTY50", 1) == ("", {})

@@ -103,6 +103,55 @@ def option_line(iid: str, ref: float, direction: int, trailing: bool = False) ->
             "Skip it if the bid-ask spread is wide.")
 
 
+# ---------------------------------------------------------------- level reactions (your call, untested)
+REACT_FROM, REACT_UNTIL = time(9, 30), time(15, 0)
+REARM_PCT = 0.15            # after a card at a level, price must move this far away before the next one there
+REACT_GAP_MIN = 15          # and at least this many minutes must pass
+REACT_BUF_PCT = 0.03        # stop placed this far beyond the candle / level
+REACT_TEXT = {"break_down": "broke below", "break_up": "broke above", "reject": "was rejected at", "reclaim": "bounced off"}
+
+
+def level_reactions(bars: pd.DataFrame, levels: dict[str, float]) -> list[dict]:
+    """What the candle that just closed did at a key level: a break, a rejection or a bounce.
+    One idea per direction (the level nearest the close). Untested: an idea for you to judge."""
+    if bars is None or len(bars) < 2:
+        return []
+    o, h, lo, c = (float(bars[x].iloc[-1]) for x in ("open", "high", "low", "close"))
+    pc = float(bars["close"].iloc[-2])
+    buf = c * REACT_BUF_PCT / 100
+    found = {}
+    for name, L in levels.items():
+        if not L:
+            continue
+        L = float(L)
+        ev = None
+        if pc >= L > c:
+            ev = ("break_down", -1, max(h, L) + buf)
+        elif pc <= L < c:
+            ev = ("break_up", 1, min(lo, L) - buf)
+        elif h >= L > c and pc < L and c < o:
+            ev = ("reject", -1, h + buf)
+        elif lo <= L < c and pc > L and c > o:
+            ev = ("reclaim", 1, lo - buf)
+        if ev is None:
+            continue
+        kind, d, stop = ev
+        if d not in found or abs(c - L) < abs(c - found[d]["price"]):
+            found[d] = {"kind": kind, "direction": d, "level": name, "price": L, "entry": c, "stop": stop}
+    out = []
+    srt = sorted((float(v), k) for k, v in levels.items() if v)
+    for d, e in found.items():
+        risk = abs(e["entry"] - e["stop"])
+        if risk <= 0:
+            continue
+        beyond = [(v, k) for v, k in srt if (v > e["entry"] + 0.25 * risk if d == 1 else v < e["entry"] - 0.25 * risk)]
+        nxt = (beyond[0] if d == 1 else beyond[-1]) if beyond else None
+        e["target"], e["target_name"] = (nxt if nxt else (e["entry"] + d * 1.5 * risk, "1.5x the risk"))
+        e["rr"] = abs(e["target"] - e["entry"]) / risk
+        out.append(e)
+    return out
+
+
 @dataclass
 class Watcher:
     iid: str
@@ -191,6 +240,102 @@ class Watcher:
         out += self._stance_alert(self.stance.on_guard(g, at))
         if not self.stale:
             out += self._setups(at)
+            out += self._reactions(at)
+        return out
+
+    def more_levels(self) -> dict[str, float]:
+        """Camarilla, R3/S3, weekly and monthly CPR, virgin CPRs and round numbers (from earlier sessions only)."""
+        if getattr(self, "_more_lv", None) is None:
+            import pravin_ind as I
+            try:
+                self._more_lv = I.all_levels(self.daily_before, self.day, self.iid, float(self.ctx.prev["close"]))
+            except Exception as e:                   # extra levels never stop the desk
+                print("extra levels failed:", e)
+                self._more_lv = {}
+        return self._more_lv
+
+    def indicator_frame(self):
+        """Indicators for today's finished candles (yesterday's candles warm them up). None before the first candle."""
+        bars = self.builder.frame()
+        if not len(bars):
+            return None
+        cache = self.__dict__.setdefault("_ind_cache", {})
+        if cache.get("n") != len(bars):
+            import pravin_ind as I
+            hist = getattr(self, "history", None)
+            df = bars[["open", "high", "low", "close"]].astype(float)
+            if hist is not None and len(hist):
+                h = hist[["open", "high", "low", "close"]].astype(float).iloc[-300:]
+                h = h[h.index < df.index[0]]
+                df = pd.concat([h, df])
+            try:
+                cache.update(n=len(bars), frame=I.compute(df).iloc[-len(bars):])
+            except Exception as e:
+                print("indicators failed:", e)
+                cache.update(n=len(bars), frame=None)
+        return cache.get("frame")
+
+    def indicators_now(self):
+        """The indicator row for the last finished candle."""
+        f = self.indicator_frame()
+        return None if f is None or not len(f) else f.iloc[-1].to_dict()
+
+    def reaction_levels(self) -> dict[str, float]:
+        lv = {k: float(v) for k, v in self.more_levels().items() if v}
+        lv.update({k: float(v) for k, v in self.levels.items() if v})
+        lv["Pivot"] = float(self.ctx.cpr.pivot)
+        lv.update({k: float(v) for k, v in (getattr(self, "extra_levels", None) or {}).items() if v})
+        bars = self.builder.frame()
+        if len(bars) >= 4:
+            orh, orl = B._opening_range(bars)
+            lv["Opening-range high"], lv["Opening-range low"] = float(orh), float(orl)
+        return lv
+
+    def _reactions(self, at: datetime) -> list[Alert]:
+        """A card for every break, rejection or bounce at a key level, 09:30-15:00, against the stance too.
+        You asked for these on 9 Dec 2026: untested ideas, your call."""
+        t = at.astimezone(IST).time() if at.tzinfo else at.time()
+        if not (REACT_FROM <= t <= REACT_UNTIL) or self.stance.stance == "DONE_FOR_DAY" and t > REACT_UNTIL:
+            return []
+        bars = self.builder.frame()
+        mem = self.__dict__.setdefault("_react_mem", {})
+        close = float(bars["close"].iloc[-1]) if len(bars) else None
+        for name, (when, price) in list(mem.items()):          # re-arm a level once price has moved away from it
+            if close and abs(close - price) / price * 100 >= REARM_PCT and (at - when).total_seconds() >= REACT_GAP_MIN * 60:
+                mem.pop(name)
+        out = []
+        for e in level_reactions(bars, self.reaction_levels()):
+            if e["level"] in mem:
+                continue
+            mem[e["level"]] = (at, e["price"])
+            d, side = e["direction"], ("LONG" if e["direction"] == 1 else "SHORT")
+            st = self.stance.stance
+            agree = ("with the stance" if (st == "LONG_BIAS" and d == 1) or (st == "SHORT_BIAS" and d == -1) else
+                     "AGAINST the stance" if st in ("LONG_BIAS", "SHORT_BIAS") else f"stance {st.replace('_', ' ').lower()}")
+            name = f"Level reaction: {REACT_TEXT[e['kind']]} {e['level']}"
+            lines = [f"LEVEL REACTION (untested idea, your call): 5-minute candle {REACT_TEXT[e['kind']]} {e['level']} "
+                     f"{e['price']:,.2f}, closed {e['entry']:,.2f}. {side}, {agree}.",
+                     f"Stop {e['stop']:,.2f} · target {e['target']:,.2f} ({e['target_name']}), reward {e['rr']:.1f}x the risk.",
+                     f"Underlying risk {abs(e['entry'] - e['stop']):,.2f} points."]
+            if e["rr"] < 1:
+                lines.append("Low reward: the next level is closer than the stop.")
+            if t >= time(14, 30):
+                lines.append("Late in the day: little time before 15:15.")
+            sz = None
+            if self.lot_size:
+                sz = position_size(self.guard.policy, e["entry"], e["stop"], self.lot_size, "long" if d == 1 else "short")
+                lines.append(f"Size: {sz.lots} lot(s), ₹{sz.rupee_risk:,.0f} risk." if sz.ok else f"Size: NO TRADE ({sz.reason}).")
+            lines.append(option_line(self.iid, e["entry"], d))
+            key = f"setup-LR-{e['kind']}-{e['level']}-{at:%H%M}"
+            emitted = self._emit(key, "setup", " ".join(lines), at)
+            if emitted:
+                emitted[0].data = {"instrument": self.iid, "side": "long" if d == 1 else "short", "entry": float(e["entry"]),
+                                   "stop": float(e["stop"]), "target": float(e["target"]),
+                                   "qty": int(sz.quantity) if sz is not None and sz.ok else int(self.lot_size or 1),
+                                   "setup": f"LR-{e['kind']}", "validated": False, "kind": "future", "name": name,
+                                   "reaction": True, "option": option_line(self.iid, e["entry"], d),
+                                   "level": e["level"], "level_price": float(e["price"])}
+            out += emitted
         return out
 
     def _setups(self, at: datetime) -> list[Alert]:

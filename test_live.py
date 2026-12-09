@@ -80,13 +80,13 @@ def narrow_long_prices(w):
 def test_unvalidated_setups_are_silent_by_default(watcher):
     watcher.ctx.width_pct_rank = 5
     alerts = feed(watcher, narrow_long_prices(watcher))
-    assert not [a for a in alerts if a.kind == "setup"]
+    assert not [a for a in alerts if a.kind == "setup" and not a.key.startswith("setup-LR-")]
 
 
 def test_validated_setup_alert_includes_stop_target_and_size(watcher):
     watcher.ctx.width_pct_rank = 5
     watcher.validated = {"CPR-NARROW-OPEN"}
-    alerts = [a for a in feed(watcher, narrow_long_prices(watcher)) if a.kind == "setup"]
+    alerts = [a for a in feed(watcher, narrow_long_prices(watcher)) if a.kind == "setup" and not a.key.startswith("setup-LR-")]
     assert len(alerts) == 1
     t = alerts[0].text
     assert "LONG" in t and "Stop" in t and "target" in t and ("lot" in t or "NO TRADE" in t)
@@ -96,7 +96,7 @@ def test_validated_setup_alert_includes_stop_target_and_size(watcher):
 def test_unvalidated_shown_only_when_asked_and_labelled(watcher):
     watcher.ctx.width_pct_rank = 5
     watcher.show_unvalidated = True
-    alerts = [a for a in feed(watcher, narrow_long_prices(watcher)) if a.kind == "setup"]
+    alerts = [a for a in feed(watcher, narrow_long_prices(watcher)) if a.kind == "setup" and not a.key.startswith("setup-LR-")]
     assert alerts and alerts[0].text.split(": ", 1)[1].startswith("NOT VALIDATED")
 
 
@@ -106,7 +106,7 @@ def test_risk_guard_is_shown_on_setup_alerts(watcher):
     t = day_t(watcher, 0)
     watcher.guard.trades = [ClosedTrade(t, -300), ClosedTrade(t + timedelta(minutes=1), -300)]
     alerts = feed(watcher, narrow_long_prices(watcher))
-    assert not [a for a in alerts if a.kind == "setup"]                 # the stance blocks the setup outright
+    assert not [a for a in alerts if a.kind == "setup" and not a.key.startswith("setup-LR-")]                 # the stance blocks the setup outright
     assert any(a.kind == "stance" and "DONE FOR DAY" in a.text for a in alerts)
 
 
@@ -137,7 +137,7 @@ def test_alerted_setup_is_paper_traded_on_the_next_bar(watcher, tmp_path):
     watcher.validated = {"CPR-NARROW-OPEN"}
     watcher.lot_size = 1                                     # small so one lot fits the risk budget
     alerts = feed(watcher, narrow_long_prices(watcher))
-    setup = [a for a in alerts if a.kind == "setup"][0]
+    setup = [a for a in alerts if a.kind == "setup" and not a.key.startswith("setup-LR-")][0]
     assert "Paper trade queued" in setup.text
     papers = [a for a in alerts if a.kind == "paper"]
     assert papers and "opened long" in papers[0].text
@@ -171,7 +171,7 @@ def test_stance_set_at_open_and_against_stance_setups_suppressed(watcher):
     alerts = feed(watcher, narrow_long_prices(watcher))
     st = [a for a in alerts if a.kind == "stance"]
     assert st and "LONG BIAS" in st[0].text
-    assert any(a.kind == "setup" for a in alerts)
+    assert any(a.kind == "setup" and not a.key.startswith("setup-LR-") for a in alerts)
     w2_alerts = []
     watcher2 = watcher
     watcher2.sent.clear()
@@ -235,7 +235,7 @@ def test_lab_candidate_alert_says_exactly_what_to_buy(watcher):
         out += w.on_tick(day_t(w, 5 * k, 30), p)
     out += w.on_tick(day_t(w, 5 * len(up), 30), mid + 40)       # 09:40 candle closes far above the range
     out += w.on_tick(day_t(w, 5 * len(up) + 5, 30), mid + 41)
-    alerts = [a for a in out if a.kind == "setup"]
+    alerts = [a for a in out if a.kind == "setup" and not a.key.startswith("setup-LR-")]
     assert alerts, [a.text for a in out]
     t = alerts[0].text
     assert "PAPER CANDIDATE" in t and "NOT VALIDATED" not in t
@@ -252,7 +252,7 @@ def test_lab_rules_stay_silent_until_they_pass(watcher):
     out = []
     for k, p in enumerate([mid, mid + 2, mid - 2, mid + 1, mid + 3, mid + 40, mid + 41]):
         out += w.on_tick(day_t(w, 5 * k, 30), p)
-    assert not any(a.data and str(a.data.get("setup", "")).startswith("ORB") for a in out if a.kind == "setup")
+    assert not any(a.data and str(a.data.get("setup", "")).startswith("ORB") for a in out if a.kind == "setup" and not a.key.startswith("setup-LR-"))
 
 
 def test_option_line_strikes_and_expiries():
@@ -291,3 +291,61 @@ def test_hypothesis_h1_alerts_on_banknifty_even_against_the_stance(monkeypatch):
     w.ctx.width_pct_rank, w.stance.stance = 10, "LONG_BIAS"           # narrow CPR day: H1B condition not met
     w.sent.clear()
     assert [a for a in w._setups(day_t(w, 31)) if "H1" in a.key] == []
+
+
+def _bars(rows):
+    import pandas as pd
+    idx = pd.date_range("2026-12-09 09:15", periods=len(rows), freq="5min", tz=IST)
+    return pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx)
+
+
+LV = {"CPR top": 64403.0, "CPR bottom": 64238.0, "PDL": 64098.0, "Put wall": 64000.0, "S1": 63933.0, "R1": 64544.0}
+
+
+def test_level_reactions_break_reject_and_reclaim():
+    brk = L.level_reactions(_bars([(64300, 64320, 64260, 64280), (64280, 64290, 64200, 64210)]), LV)
+    assert len(brk) == 1 and brk[0]["kind"] == "break_down" and brk[0]["level"] == "CPR bottom"
+    assert brk[0]["direction"] == -1 and brk[0]["stop"] > 64238 and brk[0]["target"] == 64098.0     # next level: PDL
+    rec = L.level_reactions(_bars([(64050, 64060, 64020, 64030), (64030, 64110, 63990, 64090)]), LV)
+    assert rec[0]["kind"] == "reclaim" and rec[0]["level"] == "Put wall" and rec[0]["direction"] == 1
+    assert rec[0]["target"] == 64098.0 or rec[0]["target"] > 64090                                 # next level above
+    rej = L.level_reactions(_bars([(64480, 64520, 64470, 64500), (64520, 64560, 64490, 64505)]), LV)
+    assert rej[0]["kind"] == "reject" and rej[0]["level"] == "R1" and rej[0]["stop"] > 64560
+    assert L.level_reactions(_bars([(64300, 64320, 64290, 64310), (64310, 64330, 64300, 64320)]), LV) == []
+
+
+def test_reaction_cards_fire_against_the_stance_and_rearm():
+    daily, _ = synthetic_market(n_days=300, seed=5)
+    daily = B._date_index(daily)
+    w = L.Watcher("BANKNIFTY", "BANKNIFTY", daily.iloc[:-1], daily.index[-1], validated=set(),
+                  guard=DailyGuard(RiskPolicy(capital=10_000_000)), lot_size=30, show_unvalidated=True)
+    lvl = float(w.ctx.cpr.bottom)
+    w.extra_levels = {}
+    prices = [lvl * 1.004] * 3 + [lvl * 1.003, lvl * 0.998]          # the 5th candle closes below the CPR bottom
+    alerts = []
+    for k, p in enumerate(prices):
+        alerts += w.on_tick(day_t(w, 5 * k + 15, 30), p)              # from 09:30
+    alerts += w.check_clock(day_t(w, 5 * len(prices) + 16))
+    lr = [a for a in alerts if a.key.startswith("setup-LR-")]
+    assert lr and "LEVEL REACTION" in lr[0].text and lr[0].data["reaction"] and lr[0].data["side"] == "short"
+    assert "broke below" in lr[0].text and "Option way: BUY BANKNIFTY" in lr[0].text and " PE " in lr[0].text
+
+
+def test_watcher_adds_extra_levels_and_warm_indicators():
+    daily, intra = synthetic_market(n_days=300, seed=5)
+    daily = B._date_index(daily)
+    day = daily.index[-1]
+    w = L.Watcher("NIFTY50", "NIFTY 50", daily.iloc[:-1], day, validated=set(),
+                  guard=DailyGuard(RiskPolicy(capital=10_000_000)), lot_size=65, show_unvalidated=True)
+    lv = w.reaction_levels()
+    assert {"Cam H3", "Cam L4", "R3", "S3", "Weekly CPR top", "Monthly pivot"} <= set(lv)
+    assert lv["CPR top"] == w.levels["CPR top"]                     # the desk's own levels win on a name clash
+    assert w.indicators_now() is None
+    w.history = intra[intra.index.tz_convert(IST).date < day].iloc[-300:]
+    p = float(w.ctx.prev["close"])
+    for k in range(6):
+        w.on_tick(day_t(w, 5 * k, 30), p + k)
+    w.check_clock(day_t(w, 31))
+    row = w.indicators_now()
+    assert row is not None and row["ema50"] == row["ema50"]          # warmed up: no NaN after 5 candles
+    assert len(w.indicator_frame()) == len(w.builder.frame())
