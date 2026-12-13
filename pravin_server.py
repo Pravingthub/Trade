@@ -1394,7 +1394,10 @@ def todays_bars(kite, routes: dict, now: datetime) -> dict[str, pd.DataFrame]:
 
 
 def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) -> None:
+    import logging
+
     from kiteconnect import KiteTicker
+    logging.basicConfig(level=logging.WARNING)            # the ticker's own warnings and errors reach the server log
 
     import pravin_market as M
     kt = KiteTicker(api_key, access_token)
@@ -1409,6 +1412,13 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
     opt_tokens: set[int] = set()
 
     def on_ticks(ws, ticks):
+        try:
+            _on_ticks(ticks)
+        except Exception:                                  # never lose ticks silently: the error goes to the log
+            import traceback
+            print("tick handling failed:\n" + traceback.format_exc(), flush=True)
+
+    def _on_ticks(ticks):
         now = datetime.now(IST)
         if depth is not None:
             try:
