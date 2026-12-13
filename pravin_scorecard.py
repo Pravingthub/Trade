@@ -171,13 +171,29 @@ def review(rows: list[dict], candles: dict) -> str:
 
 
 def fetch_candles(days: list[date]) -> dict:
+    """The server's saved 5-minute candles (fetched after every close); Zerodha only for what is missing."""
+    out = {}
+    try:
+        from pravin_kite import LocalStore
+        st = LocalStore()
+        for iid in SHORT:
+            df = st.load(iid, "5minute")
+            for d in days:
+                part = df[(df.index.date <= d) & (df.index.date >= d - timedelta(days=4))]
+                if len(part) and part.index[-1].date() == d:
+                    out[(iid, d)] = part
+    except Exception as ex:
+        print("saved candles unavailable:", ex)
+    if all((iid, d) in out for iid in SHORT for d in days):
+        return out
     import pravin_kite as K
     k = K.kite_client()
-    out = {}
     for iid, tok in K.resolve_tokens(k).items():
         if iid not in SHORT:
             continue
         for d in days:
+            if (iid, d) in out:
+                continue
             rows = k.historical_data(tok, d - timedelta(days=4), d, "5minute")
             df = K.candles_to_frame(rows, "5minute")
             out[(iid, d)] = df[df.index.date <= d]
