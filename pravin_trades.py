@@ -35,7 +35,8 @@ EXTRA = {"opt_symbol": "TEXT", "opt_strike": "REAL", "opt_type": "TEXT", "opt_ex
          "opt_stop": "REAL", "opt_target": "REAL", "opt_qty": "INTEGER", "opt_lot": "INTEGER", "opt_risk_rs": "REAL",
          "opt_estimated": "INTEGER", "my_entry": "REAL",
          "reason": "TEXT", "context": "TEXT",          # your one-tap reason; the readings + candles at the moment
-         "replayed": "INTEGER"}                        # 1: rebuilt from candles after a restart, never shown to you live
+         "replayed": "INTEGER",                         # 1: rebuilt from candles after a restart, never shown to you live
+         "verdict": "TEXT"}                             # the checks' verdict: 🟢 / 🟡 / 🔴
 REASONS = ["Setup looked right", "Gut feel", "FOMO", "Rule broken", "News", "Too late", "No capital / margin", "Not watching"]
 EXIT_TIME = time(15, 15)
 
@@ -75,6 +76,8 @@ def record(con, sid: str, at: datetime, data: dict, text: str, source: str = "de
         (sid, source, at.isoformat(timespec="seconds"), at.date().isoformat(), data.get("instrument"), data.get("setup"),
          data.get("name") or data.get("setup"), int(bool(data.get("validated"))), data.get("side"), data.get("entry"),
          data.get("stop"), data.get("target"), data.get("qty"), data.get("kind", "future"), data.get("option"), text))
+    if cur.rowcount == 1 and (data.get("verdict") or {}).get("emoji"):
+        con.execute("UPDATE suggestions SET verdict=? WHERE id=?", (data["verdict"]["emoji"], sid))
     if cur.rowcount == 1 and replayed:
         con.execute("UPDATE suggestions SET replayed=1 WHERE id=?", (sid,))
     if cur.rowcount == 1 and data.get("context"):
@@ -123,7 +126,7 @@ def get(con, sid):
 
 
 IDEA_COLS = ("id, created_at, instrument, setup, setup_name, side, entry, stop, target, opt_symbol, opt_premium, "
-             "opt_stop, opt_target, opt_qty, status, outcome, outcome_r, outcome_rs, my_entry, my_exit, my_net, my_r, replayed")
+             "opt_stop, opt_target, opt_qty, status, outcome, outcome_r, outcome_rs, my_entry, my_exit, my_net, my_r, replayed, verdict")
 
 
 def ideas(con, day: str) -> list[dict]:
@@ -159,17 +162,22 @@ def decide(con, sid: str, action: str, policy=None, paper: bool = True, fill: fl
                            side="long", entry=e, stop=max(0.05, min(stp, e - 0.05)),
                            target=max(tgt, e + 0.05), qty=s["opt_qty"] or 1, setup=s["setup"] or "discretionary",
                            validated=bool(s["validated"]), from_alert=True, policy=policy or RiskPolicy(capital=100_000),
-                           notes=f"option way of suggestion {sid}")
+                           notes=f"option way of suggestion {sid}", enforce=False)
     elif s["source"] == "desk" and s["entry"] is not None:
         from pravin_quant import RiskPolicy
         tid = J.open_trade(con, mode="paper" if paper else "live", instrument=s["instrument"], kind=s["kind"] or "future",
                            side=s["side"], entry=s["entry"], stop=s["stop"], target=s["target"], qty=s["qty"] or 1,
                            setup=s["setup"] or "discretionary", validated=bool(s["validated"]), from_alert=True,
-                           policy=policy or RiskPolicy(capital=100_000), notes="from a Vriddhi suggestion")
+                           policy=policy or RiskPolicy(capital=100_000), notes="from a Vriddhi suggestion", enforce=False)
     con.execute("UPDATE suggestions SET status='took', decided_at=?, trade_id=?, my_entry=? WHERE id=?",
                 (now, tid, fill if fill is not None else s.get("opt_premium"), sid))
     con.commit()
-    return f"Logged as taken{f' (journal trade #{tid})' if tid else ''}. Add your exit when you close it."
+    warn = ""
+    if tid:                                                   # you already traded: record it, and say if a limit is past
+        g = con.execute("SELECT guard_ok, guard_reasons FROM trades WHERE id=?", (tid,)).fetchone()
+        if g and not g["guard_ok"] and g["guard_reasons"]:
+            warn = f" ⚠️ Note: your risk limits say stop ({g['guard_reasons']})."
+    return f"Logged as taken{f' (journal trade #{tid})' if tid else ''}. Add your exit when you close it.{warn}"
 
 
 def set_reason(con, sid: str, reason: str) -> str:
@@ -272,6 +280,9 @@ def close_mine(con, sid: str, exit_price: float, notes: str = "") -> str:
         con.commit()
         r = t["r_multiple"]
         return f"Recorded: sold at ₹{exit_price:,.2f}, ₹{t['net']:,.0f} after charges" + (f" ({r:+.2f}R)." if r is not None else ".")
+    if abs(exit_price - s["entry"]) > 0.1 * abs(s["entry"]):  # an index idea: an option premium typed here is a mistake
+        return (f"That exit ({exit_price:,.2f}) is far from this idea's index entry ({s['entry']:,.2f}). This idea was "
+                "recorded on the index, so enter the index level you exited at.")
     if s["trade_id"]:
         t = J.close_trade(con, s["trade_id"], exit_price, "manual")
         net, r = t["net"], t["r_multiple"]

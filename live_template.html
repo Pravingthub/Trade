@@ -41,6 +41,7 @@ button.on{border-color:var(--cpr);color:var(--cpr)}
 main{max-width:1500px;margin:0 auto;padding:12px 16px 40px;display:grid;gap:12px;grid-template-columns:repeat(12,minmax(0,1fr))}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
 .tabs{display:flex;gap:8px;padding:10px 16px 0;max-width:100%}.tab{padding:10px 18px;border:1px solid var(--line);border-bottom:0;border-radius:10px 10px 0 0;background:var(--panel2);color:var(--muted);text-decoration:none;font-weight:600;font-size:16px}.tab.on{background:var(--panel);color:var(--ink);border-color:var(--line)}.tab:hover{color:var(--ink)}
+.verdict{margin:8px 0 10px;padding:10px 14px;border-radius:8px;font-size:17px;line-height:1.5;background:var(--panel2);border-left:5px solid var(--muted)}.verdict b{font-size:19px}.verdict.vg{border-left-color:var(--bull)}.verdict.vr{border-left-color:var(--bear);background:rgba(239,83,80,.12)}.verdict.vy{border-left-color:#d29922;background:rgba(210,153,34,.12)}
 .c8{grid-column:span 8}.c6{grid-column:span 6}.c4{grid-column:span 4}.c5{grid-column:span 5}.c3{grid-column:span 3}.c12{grid-column:span 12}
 @media (max-width:1100px){.c4,.c5,.c3{grid-column:span 6}.c8{grid-column:span 12}}
 .drow{display:grid;grid-template-columns:minmax(0,1.3fr) auto minmax(60px,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
@@ -353,6 +354,7 @@ function tradeCard(a, inPop) {
   return `<div class="pb">
     <div class="lbl">${a.demo ? "🟡 DEMO TRADE · simulated day, do not trade" : a.reaction ? "🟡 LEVEL REACTION · your call (untested)" : a.unproven ? "🟡 UNPROVEN · PAPER TRADE · not tested, your call" : "🟢 TRADE NOW"} <span class="muted" style="font-weight:500;letter-spacing:0">· ${esc(a.setup)} · ${tm(a.at)} · valid ~${left} more min</span></div>
     <div class="big">${esc(parts[0])}</div>
+    ${a.verdict ? `<div class="verdict ${({"🟢": "vg", "🟡": "vy", "🔴": "vr"})[a.verdict.emoji] || ""}"><b>${esc(a.verdict.headline)}</b>${(a.verdict.warnings || []).map(w => `<div>${esc(w)}</div>`).join("")}</div>` : ""}
     <div class="grid">
       <div class="cell"><div class="k">Buy up to</div><div class="v num">₹${f(o.premium)}</div></div>
       <div class="cell"><div class="k">Stop (premium)</div><div class="v num bear">₹${f(o.stop)}</div></div>

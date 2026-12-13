@@ -125,3 +125,39 @@ def test_reasons_snapshots_and_the_breakdown(tmp_path):
     assert b["by_vix"][0]["group"].startswith("calm") and {x["group"] for x in b["by_reason"]} == {"Setup looked right", "FOMO"}
     page = TR.page_html(con)
     assert "When do I trade best?" in page and "<polyline" in page and "VIX 12.1" in page and "Why?" in page
+
+
+def test_took_it_is_never_refused_by_the_risk_guard_only_flagged():
+    """10 Dec: 'Not recorded: weekly loss stop hit'. A trade you took has happened; it is recorded, with a note."""
+    from datetime import datetime as DT
+
+    import pravin_journal as J
+    import pravin_trades as TR
+    from pravin_quant import IST, RiskPolicy
+    con = J.connect(":memory:")
+    pol = RiskPolicy(capital=100_000)
+    for _ in range(3):                                         # three losing paper trades today: daily limits past
+        tid = J.open_trade(con, mode="paper", instrument="X", kind="option", side="long", entry=100, stop=90, target=130,
+                           qty=65, policy=pol, enforce=False)
+        J.close_trade(con, tid, 60, "manual")
+    at = DT.now(IST)
+    TR.record(con, "g1", at, {"instrument": "NIFTY50", "side": "long", "entry": 25870.0, "stop": 25847.0, "target": 25908.0,
+                              "qty": 65, "option_plan": {"symbol": "NIFTY26D1525850CE", "premium": 190.75, "stop": 178.77,
+                                                         "target": 210.52, "qty": 65, "lot": 65}}, "x")
+    msg = TR.decide(con, "g1", "took", pol, True, 191.0)
+    assert msg.startswith("Logged as taken") and "risk limits say stop" in msg
+    assert TR.get(con, "g1")["status"] == "took"
+
+
+def test_an_option_price_typed_on_an_index_idea_is_caught():
+    from datetime import datetime as DT
+
+    import pravin_journal as J
+    import pravin_trades as TR
+    from pravin_quant import IST
+    con = J.connect(":memory:")
+    TR.record(con, "i1", DT.now(IST), {"instrument": "NIFTY50", "side": "long", "entry": 25870.0, "stop": 25847.0,
+                                       "target": 25908.0, "qty": 65}, "x")
+    TR.decide(con, "i1", "took")
+    assert "recorded on the index" in TR.close_mine(con, "i1", 205.0)
+    assert TR.close_mine(con, "i1", 25900.0).startswith("Recorded: exit 25,900.00")

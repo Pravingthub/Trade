@@ -349,3 +349,22 @@ def test_watcher_adds_extra_levels_and_warm_indicators():
     row = w.indicators_now()
     assert row is not None and row["ema50"] == row["ema50"]          # warmed up: no NaN after 5 candles
     assert len(w.indicator_frame()) == len(w.builder.frame())
+
+
+def test_a_cooling_level_never_hides_another_levels_break_and_vwap_is_a_level():
+    import pandas as pd
+    daily, intra = synthetic_market(n_days=300, seed=5)
+    daily = B._date_index(daily)
+    day = daily.index[-1]
+    w = L.Watcher("NIFTY50", "NIFTY 50", daily.iloc[:-1], day, validated=set(),
+                  guard=DailyGuard(RiskPolicy(capital=10_000_000)), lot_size=65, show_unvalidated=True)
+    w.vwap_level = 12345.0
+    assert w.reaction_levels()["VWAP"] == 12345.0
+    near, far = 25000.0, 24990.0
+    w.reaction_levels = lambda: {"Near": near, "Far": far}                   # two levels broken by one candle
+    w._react_mem = {"Near": (day_t(w, 0), near)}                              # the nearer one fired a minute ago
+    b = pd.DataFrame({"open": [25010.0, 25008.0], "high": [25012.0, 25009.0], "low": [25004.0, 24980.0],
+                      "close": [25006.0, 24985.0]}, index=pd.DatetimeIndex([day_t(w, 30), day_t(w, 35)]))
+    w.builder.frame = lambda: b
+    got = w._reactions(day_t(w, 40))
+    assert [x.data["level"] for x in got if x.data] == ["Far"]

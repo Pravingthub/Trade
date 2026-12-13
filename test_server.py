@@ -899,3 +899,53 @@ def test_ideas_stay_after_the_close(monkeypatch, tmp_path):
     TR.record(J.connect(), "c1", at, {"instrument": "NIFTY50", "side": "long", "entry": 1.0, "stop": 0.5, "target": 2.0, "qty": 1}, "x")
     e = PS.Engine({}, "review", con=J.connect(":memory:"))               # the desk after 15:30
     assert [x["id"] for x in e.ideas(at.replace(hour=16, minute=30))] == ["c1"]
+
+
+def test_an_opposite_card_says_exit_the_earlier_one_and_every_card_gets_a_verdict(day):
+    e, _ = day
+    w = e.watchers["NIFTY50"]
+    mode0 = e.mode
+    e.mode = "live"
+    try:
+        at = datetime(2026, 12, 10, 11, 30, tzinfo=IST)
+        base = {"instrument": "NIFTY50", "entry": 25870.0, "qty": 65, "setup": "LR-break_up", "reaction": True,
+                "name": "Level reaction: broke above S1"}
+        ce = e._alert(w, Alert("ce1", "setup", "NIFTY: ce", at, {**base, "side": "long", "stop": 25847.0, "target": 25908.0}))
+        e.open_sugg[ce.id] = dict(ce.data)
+        ce.status = "took"
+        pe = e._alert(w, Alert("pe1", "setup", "NIFTY: pe", at + timedelta(minutes=10),
+                               {**base, "side": "short", "entry": 25860.0, "stop": 25880.0, "target": 25800.0,
+                                "name": "Level reaction: broke below Pivot"}))
+        v = pe.data["verdict"]
+        assert v["reverse"]["id"] == ce.id and "EXIT IT FIRST" in v["warnings"][0]
+        assert pe.text.splitlines()[1] == v["headline"]
+        assert any(r.kind == "exit" and "OPPOSITE SIGNAL: EXIT" in r.text for r in e.alerts) or \
+            any("OPPOSITE SIGNAL" in (getattr(r, "text", "") or "") for r in e.alerts)
+    finally:
+        e.mode = mode0
+
+
+def test_a_silent_feed_reconnects_by_itself_at_most_three_times(tmp_path):
+    sent, exits = [], []
+
+    class TG:
+        def notify(self, text, **k):
+            sent.append(text)
+
+    class Kite:
+        def profile(self):
+            return {}
+
+    class BadKite:
+        def profile(self):
+            raise type("TokenException", (Exception,), {})("Incorrect `api_key` or `access_token`.")
+    f = tmp_path / "r.json"
+    t0 = datetime(2026, 12, 11, 13, 53, tzinfo=PS.IST)
+    assert PS.feed_recover(BadKite(), TG(), "https://x", t0, f, exits.append) == "login"
+    assert "Zerodha login is no longer valid" in sent[-1] and exits == []
+    assert PS.feed_recover(Kite(), TG(), "https://x", t0 + timedelta(minutes=1), f, exits.append) == "waiting"
+    for k in range(3):
+        assert PS.feed_recover(Kite(), TG(), "https://x", t0 + timedelta(minutes=11 * (k + 1)), f, exits.append) == "restart"
+    assert exits == [75, 75, 75] and "3 of 3" in sent[-1]
+    assert PS.feed_recover(Kite(), TG(), "https://x", t0 + timedelta(minutes=60), f, exits.append) == "gave up"
+    assert "3 automatic reconnects didn't fix it" in sent[-1] and len(exits) == 3

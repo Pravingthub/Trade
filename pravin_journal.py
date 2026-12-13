@@ -94,9 +94,11 @@ class GuardBlocked(Exception):
 
 
 def open_trade(con, *, mode, instrument, kind, side, entry, stop, target, qty, setup="discretionary",
-               validated=False, from_alert=False, planned_entry=None, policy: RiskPolicy, now=None, notes="") -> int:
+               validated=False, from_alert=False, planned_entry=None, policy: RiskPolicy, now=None, notes="",
+               enforce: bool = True) -> int:
     """Paper trades are BLOCKED when the risk guard says stop. Live trades have
-    already happened at the broker, so they are recorded and flagged instead."""
+    already happened at the broker, so they are recorded and flagged instead.
+    enforce=False: a trade you already took (I took it) is recorded and flagged, never refused."""
     now = now or datetime.now(IST)
     d = 1 if side == "long" else -1
     if (entry - stop) * d <= 0:
@@ -104,7 +106,7 @@ def open_trade(con, *, mode, instrument, kind, side, entry, stop, target, qty, s
     if (target - entry) * d <= 0:
         raise ValueError("target must be beyond entry in the trade's direction")
     status = guard_for(con, now, policy, mode).status(now)
-    if mode == "paper" and not status["can_recommend"]:
+    if mode == "paper" and enforce and not status["can_recommend"]:
         raise GuardBlocked("; ".join(status["reasons"]))
     cur = con.execute(
         "INSERT INTO trades (mode, instrument, kind, side, setup, setup_validated, from_alert, planned_entry, stop, target, qty,"

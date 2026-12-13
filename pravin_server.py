@@ -459,6 +459,7 @@ class Engine:
                         "side": r.data.get("side"),
                         "unproven": not r.data.get("validated"), "reaction": bool(r.data.get("reaction")),
                         "context": [x[2:] for x in r.text.splitlines() if x.startswith(("• Indicators", "• Big money"))],
+                        "verdict": r.data.get("verdict"),
                         "setup": r.data.get("name") or r.data.get("setup"), "at": r.at, "age_s": age,
                         "index": {"side": r.data["side"], "entry": r.data["entry"], "stop": r.data["stop"],
                                   "target": r.data["target"], "instrument": r.data["instrument"]},
@@ -841,7 +842,11 @@ class Engine:
             if name in self.futures and tick.get("last_price"):
                 self.fut_last[self.futures[name]] = float(tick["last_price"])
                 if tick.get("average_traded_price"):   # the futures' VWAP for the day, from the exchange
-                    self.fut_vwap[self.futures[name]] = float(tick["average_traded_price"])
+                    iid_ = self.futures[name]
+                    self.fut_vwap[iid_] = float(tick["average_traded_price"])
+                    px_ = (self.prices.get(iid_) or {}).get("price")
+                    if px_ and iid_ in self.watchers:        # VWAP in index points (minus today's futures premium)
+                        self.watchers[iid_].vwap_level = self.fut_vwap[iid_] - (self.fut_last[iid_] - px_)
             if self.recorder is not None:
                 try:
                     self.recorder.write(name, tick)
@@ -941,6 +946,13 @@ class Engine:
                     data["indicators"], data["big_money"] = info, bmi
             except Exception as e:
                 print("indicator line failed:", e)
+            verdict = None
+            if data and data.get("side"):
+                try:                                   # the cross-checks: trend, VWAP, other index, chasing, room, chop
+                    verdict = self._checks(w, a, data)
+                    data["verdict"] = verdict.as_dict()
+                except Exception as e:
+                    print("checks failed:", e)
             if data and not self.catching_up:
                 try:
                     d = 1 if data["side"] == "long" else -1
@@ -959,6 +971,17 @@ class Engine:
                     data["option_plan"] = self._option_for(w, data["entry"], d, data["stop"], data["target"], a.at, quote=False)
                 except Exception as e:
                     print("option plan failed:", e)
+            if verdict is not None:
+                import pravin_checks as CK
+                first, _, rest = a.text.partition("\n")    # the tag line stays first; the verdict right under it
+                a.text = first + "\n" + CK.text_block(verdict) + ("\n" + rest if rest else "")
+                if verdict.reverse is not None and self.mode == "live" and not self.catching_up:
+                    old = next((r for r in self.alerts if r.id == verdict.reverse.id), None)
+                    if old is not None and old.status in ("took", "open"):
+                        took = old.status == "took"
+                        self._notice(old, a.at, "exit", ("" if took else "IF YOU TOOK IT: ") + "🔁 OPPOSITE SIGNAL: EXIT",
+                                     f"the desk now sees the opposite on {self._name(w.iid)} "
+                                     f"({data.get('name') or data.get('setup')}). Sell this option now; don't hold both.")
         aid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
         rec = AlertRec(aid, a.kind, a.text, a.at.isoformat(), w.iid, a.data, "open" if a.kind == "setup" else None)
         self.alerts.appendleft(rec)
@@ -1047,6 +1070,31 @@ class Engine:
             return (f"Stance changes used up for today ({used} of {w.stance.max_changes}): the stance is frozen to "
                     "stop flip-flopping. No new bias until tomorrow; protective changes (stand aside, done) still apply.")
         return None
+
+    def _checks(self, w: Watcher, a: Alert, data: dict):
+        """Every card checked against the rest of the picture (pravin_checks). Never stops a card."""
+        import pravin_checks as CK
+        day = a.at.astimezone(IST).date()
+        earlier = []
+        for r in self.alerts:
+            if r.kind != "setup" or not r.data or not r.data.get("side"):
+                continue
+            at = datetime.fromisoformat(r.at)
+            if at.astimezone(IST).date() != day:
+                continue
+            head = (r.data.get("headline") or "").replace("BUY ", "").split(" (")[0]
+            earlier.append(CK.Card(r.id, r.iid, r.data["side"], at, r.id in self.open_sugg, r.status == "took",
+                                   f"{at.astimezone(IST):%H:%M} {head or CK.SHORT.get(r.iid, r.iid)}"))
+        other = next((x for k, x in self.watchers.items() if k != w.iid), None)
+        move = None
+        if other is not None:
+            ob = other.builder.frame()
+            if len(ob) >= 4:
+                move = (float(ob["close"].iloc[-1]) / float(ob["close"].iloc[-4]) - 1) * 100
+        return CK.check(iid=w.iid, side=data["side"], at=a.at, entry=data["entry"], stop=data["stop"], target=data["target"],
+                        ind=w.indicators_now(), fut_price=self.fut_last.get(w.iid), fut_vwap=self.fut_vwap.get(w.iid),
+                        big_money_score=(data.get("big_money") or {}).get("score"), bars=w.builder.frame(),
+                        earlier=earlier, other_move_pct=move)
 
     def _moment(self, w: Watcher, a: Alert) -> dict:
         """What the desk saw when it made a suggestion: recent candles, VIX, CPR position, pauses, events."""
@@ -1392,7 +1440,17 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
             ws.subscribe(sorted(opt_tokens))
             ws.set_mode(ws.MODE_FULL, sorted(opt_tokens))
 
+    def on_close(ws, code, reason):                       # logged so a silent feed can be explained afterwards
+        print(f"ticker closed: {code} {reason}", flush=True)
+
+    def on_error(ws, code, reason):
+        print(f"ticker error: {code} {reason}", flush=True)
+
+    def on_noreconnect(ws):
+        print("ticker gave up reconnecting", flush=True)
+
     kt.on_ticks, kt.on_connect = on_ticks, on_connect
+    kt.on_close, kt.on_error, kt.on_noreconnect = on_close, on_error, on_noreconnect
     kt.connect(threaded=True)
 
     def options_loop():
@@ -1874,6 +1932,62 @@ def _poll_news() -> list[dict]:
         con.close()
 
 
+FEED_RESTART_AFTER_S = 60          # after the 2-minute "no prices" alert, wait this long, then reconnect
+FEED_RESTARTS_PER_DAY = 3
+FEED_RESTART_GAP_MIN = 10
+
+
+def last_session_of_week_(d, is_session) -> bool:
+    return is_session(d) and not any(is_session(d + timedelta(days=k)) for k in range(1, 5 - d.weekday()))
+
+
+def feed_recover(kite, tg, url: str, now: datetime, state_file: Path | None = None, exit_fn=None) -> str:
+    """The live feed has been silent for 3 minutes in market hours. A stale Zerodha login → ask you to log in.
+    Otherwise restart the desk (systemd brings it back in 5 seconds; it catches up and reconnects).
+    At most 3 times a day, 10 minutes apart, so a real outage can't loop."""
+    import json
+    import os
+    state_file = state_file or (ROOT / "data" / "feed_restarts.json")
+    try:
+        st = json.loads(state_file.read_text())
+    except (OSError, ValueError):
+        st = {}
+    day = now.date().isoformat()
+    if st.get("day") != day:
+        st = {"day": day, "count": 0, "last": None}
+    if st.get("last") and (now - datetime.fromisoformat(st["last"])).total_seconds() < FEED_RESTART_GAP_MIN * 60:
+        return "waiting"
+    if st["count"] >= FEED_RESTARTS_PER_DAY:
+        if not st.get("gave_up") and tg:
+            tg.notify("🔴 Live prices keep stopping and 3 automatic reconnects didn't fix it. Log in to Zerodha again: "
+                      f"{url}/kite/login . If that doesn't help, tell Claude.", loud=True, key=f"feed-gaveup-{day}")
+        st["gave_up"] = True
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps(st))
+        return "gave up"
+    st["last"] = now.isoformat()
+    try:
+        if kite is not None:
+            kite.profile()                             # a cheap call: fails if the Zerodha login is no longer valid
+    except Exception as ex:
+        if "token" in type(ex).__name__.lower() or "token" in str(ex).lower():
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps(st))
+            if tg:
+                tg.notify(f"🔴 Live prices stopped because the Zerodha login is no longer valid. Log in again: "
+                          f"{url}/kite/login", loud=True, key=f"feed-token-{now:%Y%m%d%H}")
+            return "login"
+    st["count"] += 1
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps(st))
+    if tg:
+        tg.notify(f"🔁 Live prices stopped. Restarting the desk to reconnect ({st['count']} of {FEED_RESTARTS_PER_DAY} "
+                  f"today); it should be back within a minute.", loud=False, key=f"feed-restart-{now:%Y%m%d%H%M}")
+    print("feed silent: restarting the desk to reconnect", flush=True)
+    (exit_fn or os._exit)(75)                          # systemd: Restart=always
+    return "restart"
+
+
 async def live_supervisor(holder: dict, provider: str = "kite", live: bool = True):
     """Runs the scheduled jobs at exact minutes and (with Zerodha) starts the live feed once logged in."""
     import subprocess
@@ -1928,14 +2042,15 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 e.events = EV.for_day(now.date(), cal.is_session)
                 holder["engine"] = e
                 if n:
-                    head, why = e.missed_summary(datetime.now(IST))
-                    e._notice(None, datetime.now(IST), "info", head, why, telegram=False,
-                              nid=f"catchup-{datetime.now(IST):%Y%m%d%H%M}", loud=False)
+                    t_ = datetime.now(IST)
+                    k_ = sum(1 for r in e.alerts if r.kind == "setup" and r.status == "missed")
+                    line = (f"⏪ Desk started at {t_:%H:%M}: {k_} earlier idea{'s' if k_ != 1 else ''} from today "
+                            f"{'are' if k_ != 1 else 'is'} on the Today's trade ideas tab (not sent again; don't chase "
+                            f"them). Live alerts from now." if k_ else f"⏪ Desk started at {t_:%H:%M}. Live alerts from now.")
+                    e._notice(None, t_, "info", "⏪ Desk started", line[2:], telegram=False,
+                              nid=f"catchup-{t_:%Y%m%d%H%M}", loud=False)
                     if tg:
-                        import pravin_notify as NT
-                        parts = why.split(" · ")
-                        tg.notify(NT.card("⏪", head.replace("⏪", "").strip(), parts[:-1], parts[-1]), html=True,
-                                  loud=False, key=f"catchup-{datetime.now(IST):%Y%m%d%H%M}")
+                        tg.notify(line, loud=False, key=f"catchup-{t_:%Y%m%d%H%M}")
                 start_live_feed(e, routes, load_env()["KITE_API_KEY"], load_token())
             except Exception as ex:
                 if tg:
@@ -1963,6 +2078,15 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 holder["engine"].health = health.snapshot()
         except Exception as ex:
             print("health check failed:", ex)
+        eng = holder["engine"]
+        if market and eng is not None and eng.mode == "live" and health.feed_down and health.feed_down_since \
+                and (now - health.feed_down_since).total_seconds() >= FEED_RESTART_AFTER_S and now.time() < time(15, 15):
+            await asyncio.to_thread(feed_recover, getattr(eng, "kite", None), tg, url, now)
+        if live and now.time() >= time(15, 50) and last_session_of_week_(now.date(), cal.is_session) \
+                and f"scorecard-{now.date()}" not in done:
+            done.add(f"scorecard-{now.date()}")
+            await asyncio.to_thread(subprocess.run, [sys.executable, "pravin_scorecard.py", "scorecard", "--telegram"],
+                                    cwd=ROOT)
         if live and not market and holder["engine"] is not None and holder["engine"].mode == "live" \
                 and now.time() >= time(15, 31):
             holder["engine"] = None

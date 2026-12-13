@@ -283,6 +283,8 @@ class Watcher:
     def reaction_levels(self) -> dict[str, float]:
         lv = {k: float(v) for k, v in self.more_levels().items() if v}
         lv.update({k: float(v) for k, v in self.levels.items() if v})
+        if getattr(self, "vwap_level", None):         # the futures VWAP in index points, set by the desk every tick
+            lv["VWAP"] = float(self.vwap_level)
         lv["Pivot"] = float(self.ctx.cpr.pivot)
         lv.update({k: float(v) for k, v in (getattr(self, "extra_levels", None) or {}).items() if v})
         bars = self.builder.frame()
@@ -304,9 +306,8 @@ class Watcher:
             if close and abs(close - price) / price * 100 >= REARM_PCT and (at - when).total_seconds() >= REACT_GAP_MIN * 60:
                 mem.pop(name)
         out = []
-        for e in level_reactions(bars, self.reaction_levels()):
-            if e["level"] in mem:
-                continue
+        armed = {k: v for k, v in self.reaction_levels().items() if k not in mem}   # a level still cooling down
+        for e in level_reactions(bars, armed):                                        # never hides another level's break
             mem[e["level"]] = (at, e["price"])
             d, side = e["direction"], ("LONG" if e["direction"] == 1 else "SHORT")
             st = self.stance.stance

@@ -35,6 +35,7 @@ class Health:
         self.news_fail_since: datetime | None = None
         self.news_ok_at: datetime | None = None
         self.feed_down = False
+        self.feed_down_since = None
         self.backup_day = None
 
     # ------------------------------------------------------------------ helpers
@@ -92,7 +93,7 @@ class Health:
             else:
                 self._set("Live feed", False, "no price update for over 2 minutes" if last else "no prices yet")
                 if not self.feed_down:
-                    self.feed_down = True
+                    self.feed_down, self.feed_down_since = True, now
                     self._say(f"feed-down-{now:%Y%m%d%H%M}", "🔴 No live prices for over 2 minutes: alerts and stops are "
                                                              "not being watched. Check the desk; re-login if it says so.")
         elif not market:
