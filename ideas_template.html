@@ -62,6 +62,22 @@ async function took(id, then) {
   await load();
   return !(r.message.startsWith("Not") || r.message.startsWith("Unknown") || r.message.startsWith("Already"));
 }
+async function edit(id) {
+  const x = idea(id);
+  const b = prompt("Your buy price (change it, or leave it as it is):", x.my_entry ?? "");
+  if (b === null) return;
+  const s = prompt("Your sell price (leave empty if you haven't sold yet):", x.my_exit ?? "");
+  if (s === null) return;
+  const body = { buy: b.trim() };
+  if (s.trim()) body.sell = s.trim(); else body.clear = "1";
+  toast((await post(`/api/trades/${id}/edit`, new URLSearchParams(body))).message);
+  load();
+}
+async function untake(id) {
+  if (!confirm("Remove 'I took it' from this idea? It goes back to not marked.")) return;
+  toast((await post(`/api/trades/${id}/untake`)).message);
+  load();
+}
 async function skip(id) { toast((await post(`/api/trades/${id}/skip`)).message); load(); }
 async function exited(id) {
   const x = idea(id);
@@ -92,10 +108,10 @@ function render() {
     let you, b;
     if (x.status === "took" && x.my_net != null) {
       you = `took ₹${f(x.my_entry)} → sold ₹${f(x.my_exit)}<div class="num ${x.my_net >= 0 ? "bull" : "bear"}"><b>₹${f(x.my_net, 0)}</b>${x.my_r != null ? ` (${x.my_r >= 0 ? "+" : ""}${f(x.my_r)}R)` : ""}</div>`;
-      b = "";
+      b = `<button onclick="edit('${x.id}')">✏️ Edit</button> <button onclick="untake('${x.id}')">Undo</button>`;
     } else if (x.status === "took") {
       you = `took${x.my_entry ? " at ₹" + f(x.my_entry) : ""}<div class="muted">waiting for your exit</div>`;
-      b = `<button class="go" onclick="exited('${x.id}')">🏁 I exited</button>`;
+      b = `<button class="go" onclick="exited('${x.id}')">🏁 I exited</button> <button onclick="edit('${x.id}')">✏️ Edit</button> <button onclick="untake('${x.id}')">Undo</button>`;
     } else if (x.status === "skipped") {
       you = "skipped";
       b = `<button onclick="took('${x.id}')">I took it</button> <button onclick="exited('${x.id}')">🏁 I exited</button>`;

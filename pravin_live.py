@@ -25,6 +25,7 @@ from typing import Callable
 import pandas as pd
 
 import pravin_backtest as B
+import pravin_problems as PB
 from pravin_quant import IST, ClosedTrade, DailyGuard, RiskPolicy, position_size
 from pravin_stance import StanceEngine
 
@@ -235,7 +236,7 @@ class Watcher:
         if self.paper is not None:
             out += [Alert(f"paper-{at:%H%M}-{k}", "paper", f"{self.name}: {m}", at)
                     for k, m in enumerate(self.paper.on_bar(bar))]
-        out += self._stance_alert(self.stance.on_bar(close, at))
+        out += self._stance_alert(self.stance.on_bar(close, at, **self.stance_context()))
         g = (self.guard_fn(at) if self.guard_fn else self.guard).status(at)
         out += self._stance_alert(self.stance.on_guard(g, at))
         if not self.stale:
@@ -250,9 +251,28 @@ class Watcher:
             try:
                 self._more_lv = I.all_levels(self.daily_before, self.day, self.iid, float(self.ctx.prev["close"]))
             except Exception as e:                   # extra levels never stop the desk
-                print("extra levels failed:", e)
+                PB.note("extra levels failed", e)
                 self._more_lv = {}
         return self._more_lv
+
+    def stance_context(self) -> dict:
+        """What the stance needs besides the close: the day's open, the morning range, VWAP and EMA 21."""
+        ctx = {}
+        try:
+            bars = self.builder.frame()
+            if len(bars):
+                ctx["day_open"] = float(bars["open"].iloc[0])
+            if len(bars) >= 3:
+                ctx["or_high"], ctx["or_low"] = float(bars["high"].iloc[:3].max()), float(bars["low"].iloc[:3].min())
+            row = self.indicators_now()
+            e = (row or {}).get("ema21")
+            if e is not None and e == e:
+                ctx["ema21"] = float(e)
+            if getattr(self, "vwap_level", None):
+                ctx["vwap"] = float(self.vwap_level)
+        except Exception as ex:
+            PB.note("stance context failed", ex)
+        return ctx
 
     def indicator_frame(self):
         """Indicators for today's finished candles (yesterday's candles warm them up). None before the first candle."""
@@ -271,7 +291,7 @@ class Watcher:
             try:
                 cache.update(n=len(bars), frame=I.compute(df).iloc[-len(bars):])
             except Exception as e:
-                print("indicators failed:", e)
+                PB.note("indicators failed", e)
                 cache.update(n=len(bars), frame=None)
         return cache.get("frame")
 
@@ -473,7 +493,7 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
             try:
                 M.snapshot(kite, today)
             except Exception as e:                  # option-chain problems never stop price monitoring
-                print("derivatives snapshot failed:", e)
+                PB.note("derivatives snapshot failed", e)
             _time.sleep(180)
 
     threading.Thread(target=poll_derivs, daemon=True).start()
@@ -503,7 +523,7 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
                                 for a in w.on_news(item["impact"], item["bias"] or "", item["title"], datetime.now(IST)):
                                     notify(a)
             except Exception as e:                  # news problems never stop price monitoring
-                print("news poll failed:", e)
+                PB.note("news poll failed", e)
             _time.sleep(300)
 
     threading.Thread(target=poll_news, daemon=True).start()
@@ -516,7 +536,7 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
                 with lock:
                     off = NT.handle_callbacks(tg, con, policy, off)
             except Exception as e:                  # a Telegram hiccup never stops the watcher
-                print("button poll failed:", e)
+                PB.note("button poll failed", e)
             _time.sleep(3)
 
     threading.Thread(target=poll_buttons, daemon=True).start()
@@ -538,7 +558,7 @@ def run_live(ids: list[str], show_unvalidated: bool, capital: float, notify: Cal
                     try:
                         recorder.write(fut[1], t)
                     except Exception as e:          # recording must never stop alerts
-                        print("tick record failed:", e)
+                        PB.note("tick record failed", e)
                     continue
                 w = watchers.get(t["instrument_token"])
                 if w:

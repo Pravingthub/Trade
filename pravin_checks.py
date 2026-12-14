@@ -42,6 +42,7 @@ class Verdict:
     lines: list = field(default_factory=list)      # ✓ / ✗ per check
     warnings: list = field(default_factory=list)   # ⚠️ lines, shown in full
     reverse: Card | None = None                     # an earlier opposite card on the same index, still running
+    trend: bool | None = None                       # with the EMA 21 trend (True), against it (False), unknown
 
     @property
     def emoji(self) -> str:
@@ -53,10 +54,11 @@ class Verdict:
     @property
     def headline(self) -> str:
         word = {"🟢": "strong", "🟡": "mixed", "🔴": "weak", "⚪": "no checks"}[self.emoji]
-        return f"{self.emoji} {self.passed} of {self.total} checks agree: {word}"
+        trend = " · ✅ WITH THE TREND" if self.trend else ""
+        return f"{self.emoji} {self.passed} of {self.total} checks agree: {word}{trend}"
 
     def as_dict(self) -> dict:
-        return {"headline": self.headline, "emoji": self.emoji, "passed": self.passed, "total": self.total,
+        return {"headline": self.headline, "emoji": self.emoji, "passed": self.passed, "total": self.total, "trend": self.trend,
                 "lines": self.lines, "warnings": self.warnings,
                 "reverse": None if self.reverse is None else {"id": self.reverse.id, "label": self.reverse.label,
                                                                "took": self.reverse.took}}
@@ -93,6 +95,7 @@ def check(*, iid: str, side: str, at: datetime, entry: float, stop: float, targe
     # 1. trend: the 5-minute close against EMA 21 (the orange line), with EMA 9 / 21 for the slope
     if close is not None and e21 is not None:
         up = close > e21
+        v.trend = up == (d == 1)
         slope = "" if e9 is None else (", EMA 9 above 21" if e9 > e21 else ", EMA 9 below 21")
         add(up == (d == 1), f"with the trend (price {'above' if up else 'below'} EMA 21{slope})",
             f"AGAINST THE TREND: a {word} with price {'above' if up else 'below'} EMA 21{slope}")

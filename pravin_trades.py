@@ -295,6 +295,51 @@ def close_mine(con, sid: str, exit_price: float, notes: str = "") -> str:
     return f"Recorded: exit {exit_price:,.2f}, ₹{net:,.0f} after charges ({r:+.2f}R)."
 
 
+def edit_mine(con, sid: str, buy: float | None = None, sell: float | None = None, clear_exit: bool = False) -> str:
+    """Correct what you recorded: your buy price, your sell price, or take the exit back off (still open)."""
+    s = get(con, sid)
+    if s is None or s["status"] != "took":
+        return "Only a trade you marked as taken can be edited."
+    tid = s["trade_id"]
+    if tid:
+        t = dict(con.execute("SELECT * FROM trades WHERE id=?", (tid,)).fetchone())
+        exit_px = None if clear_exit else (sell if sell is not None else t["exit"])
+        if buy is not None and buy != t["entry"]:             # the stop and target keep their distance from your price
+            shift = buy - t["entry"]
+            con.execute("UPDATE trades SET entry=?, stop=?, target=? WHERE id=?",
+                        (buy, max(0.05, t["stop"] + shift), t["target"] + shift, tid))
+        con.execute("UPDATE trades SET closed_at=NULL, exit=NULL, exit_reason=NULL, gross=NULL, charges=NULL, net=NULL, "
+                    "r_multiple=NULL WHERE id=?", (tid,))
+        con.commit()
+        con.execute("UPDATE suggestions SET my_entry=?, my_exit=NULL, my_net=NULL, my_r=NULL WHERE id=?",
+                    (buy if buy is not None else s["my_entry"], sid))
+        con.commit()
+        if exit_px is None:
+            return "Updated. The trade is open again: record your exit when you sell."
+        msg = close_mine(con, sid, exit_px)
+        return msg.replace("Recorded:", "Updated:")
+    if buy is not None:                                       # an idea with no journal trade (index only)
+        con.execute("UPDATE suggestions SET my_entry=? WHERE id=?", (buy, sid))
+    con.execute("UPDATE suggestions SET my_exit=NULL, my_net=NULL, my_r=NULL WHERE id=?", (sid,))
+    con.commit()
+    if clear_exit or (sell is None and s["my_exit"] is None):
+        return "Updated. The trade is open again: record your exit when you sell."
+    return close_mine(con, sid, sell if sell is not None else s["my_exit"]).replace("Recorded:", "Updated:")
+
+
+def untake(con, sid: str) -> str:
+    """Marked as taken by mistake: back to not marked, and its journal trade removed."""
+    s = get(con, sid)
+    if s is None or s["status"] != "took":
+        return "It isn't marked as taken."
+    if s["trade_id"]:
+        con.execute("DELETE FROM trades WHERE id=?", (s["trade_id"],))
+    con.execute("UPDATE suggestions SET status='open', decided_at=NULL, trade_id=NULL, my_entry=NULL, my_exit=NULL, "
+                "my_net=NULL, my_r=NULL WHERE id=?", (sid,))
+    con.commit()
+    return "Undone: it is back to not marked."
+
+
 def stats(con) -> dict:
     ensure(con)
     rows = [dict(r) for r in con.execute("SELECT * FROM suggestions")]
@@ -404,7 +449,10 @@ def trade_text(tag: str, plan: dict, data: dict, details: str = "", valid_min: i
          "",
          f"✅ BUY at:    ₹{plan['premium']:,.2f} or lower{est}",
          f"🛑 STOP:      ₹{plan['stop']:,.2f}  (sell if it falls here)",
-         (f"🎯 TARGET:    ₹{plan['target']:,.2f}  (sell here)" if plan.get("target") else "🎯 TARGET:    none, trail the stop"),
+         (f"🎯 1st TARGET: ₹{plan['target']:,.2f}  (book here, or ride the trend)" if plan.get("target")
+          else "🎯 TARGET:    none, trail the stop"),
+         "🔁 TRAIL:     exit when a 5-min candle closes back " + ("below" if up else "above") + " EMA 21 (the orange line"
+         + (f", now {data['indicators']['ema21']:,.0f}" if (data.get("indicators") or {}).get("ema21") else "") + ")",
          "⏰ EXIT by:   15:15 at the latest",
          f"📦 SIZE:      {size}",
          "",

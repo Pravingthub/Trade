@@ -11,6 +11,9 @@ Rules (each change carries one line of reasoning):
   open above CPR → LONG_BIAS; below → SHORT_BIAS; inside → NEUTRAL
   NEUTRAL + 5-minute close outside the CPR after 09:30 → bias in that direction
   bias + 5-minute close back through the far side of the CPR → NEUTRAL (thesis failed)
+  (14 Dec 2026) a gap that fails early → NEUTRAL without waiting for the CPR: after 09:30, a 5-minute close
+      below the morning range low and below VWAP, or below the open, EMA 21 and VWAP (falling since the open);
+      the mirror for a gap down. From NEUTRAL a new bias also needs price on the right side of VWAP and EMA 21.
   high-impact news or a market shock → STAND_ASIDE for 30 minutes, then NEUTRAL
   news whose direction opposes the bias → NEUTRAL
   risk guard tripped → DONE_FOR_DAY; 14:30 → no new trades (DONE_FOR_DAY)
@@ -86,18 +89,41 @@ class StanceEngine:
             return self._set("SHORT_BIAS", f"Opened {price:,.2f}, below the CPR bottom {self.cpr_bottom:,.2f}.", at)
         return self._set("NEUTRAL", "Opened inside the CPR: wait for a 5-minute close outside it after 09:30.", at)
 
-    def on_bar(self, close: float, at: datetime) -> Change | None:
+    def on_bar(self, close: float, at: datetime, *, day_open: float | None = None, or_high: float | None = None,
+               or_low: float | None = None, vwap: float | None = None, ema21: float | None = None) -> Change | None:
         t = at.time()
+
+        def below(x):                                  # unknown (None) never blocks
+            return x is None or close < x
+
+        def above(x):
+            return x is None or close > x
         if self.stance == "STAND_ASIDE" and self.stand_aside_until and at >= self.stand_aside_until:
             self.stand_aside_until = None
             self.stance = "NEUTRAL"                                   # re-evaluate below
         if t >= LAST_ENTRY:
             return self._set("DONE_FOR_DAY", "14:30: no new trades today; manage or exit open positions.", at)
         if self.stance == "NEUTRAL" and t >= FIRST_SIGNAL:
-            if close > self.cpr_top:
-                return self._set("LONG_BIAS", f"5-minute close {close:,.2f} above the CPR top.", at)
-            if close < self.cpr_bottom:
-                return self._set("SHORT_BIAS", f"5-minute close {close:,.2f} below the CPR bottom.", at)
+            if close > self.cpr_top and above(vwap) and above(ema21):
+                return self._set("LONG_BIAS", f"5-minute close {close:,.2f} above the CPR top"
+                                 + (", VWAP and EMA 21." if vwap and ema21 else "."), at)
+            if close < self.cpr_bottom and below(vwap) and below(ema21):
+                return self._set("SHORT_BIAS", f"5-minute close {close:,.2f} below the CPR bottom"
+                                 + (", VWAP and EMA 21." if vwap and ema21 else "."), at)
+        if t >= FIRST_SIGNAL and self.stance == "LONG_BIAS":   # the gap up is failing: say so early
+            if or_low is not None and close < or_low and below(vwap):
+                return self._set("NEUTRAL", f"Gap up failed: 5-minute close {close:,.2f} below the morning range low "
+                                 f"{or_low:,.2f}" + (f" and VWAP {vwap:,.0f}" if vwap else "") + ". Wait.", at)
+            if day_open and ema21 and vwap and close < day_open and close < ema21 and close < vwap:
+                return self._set("NEUTRAL", f"Gap up not holding: falling since the open {day_open:,.2f}; 5-minute close "
+                                 f"{close:,.2f} is below EMA 21 and VWAP {vwap:,.0f}. Wait.", at)
+        if t >= FIRST_SIGNAL and self.stance == "SHORT_BIAS":
+            if or_high is not None and close > or_high and above(vwap):
+                return self._set("NEUTRAL", f"Gap down failed: 5-minute close {close:,.2f} above the morning range high "
+                                 f"{or_high:,.2f}" + (f" and VWAP {vwap:,.0f}" if vwap else "") + ". Wait.", at)
+            if day_open and ema21 and vwap and close > day_open and close > ema21 and close > vwap:
+                return self._set("NEUTRAL", f"Gap down not holding: rising since the open {day_open:,.2f}; 5-minute close "
+                                 f"{close:,.2f} is above EMA 21 and VWAP {vwap:,.0f}. Wait.", at)
         if self.stance == "LONG_BIAS" and close < self.cpr_bottom:
             return self._set("NEUTRAL", f"Long thesis failed: 5-minute close {close:,.2f} back below the CPR.", at)
         if self.stance == "SHORT_BIAS" and close > self.cpr_top:

@@ -161,3 +161,28 @@ def test_an_option_price_typed_on_an_index_idea_is_caught():
     TR.decide(con, "i1", "took")
     assert "recorded on the index" in TR.close_mine(con, "i1", 205.0)
     assert TR.close_mine(con, "i1", 25900.0).startswith("Recorded: exit 25,900.00")
+
+
+def test_you_can_correct_a_recorded_trade_or_undo_it():
+    """14 Dec: once saved, a trade could not be edited."""
+    from datetime import datetime as DT
+
+    import pravin_journal as J
+    import pravin_trades as TR
+    from pravin_quant import IST
+    con = J.connect(":memory:")
+    TR.record(con, "e1", DT.now(IST), {"instrument": "BANKNIFTY", "side": "short", "entry": 64193.0, "stop": 64295.0,
+                                       "target": 64074.0, "qty": 30, "option_plan": {"symbol": "BANKNIFTY26DEC64200PE",
+                                       "premium": 815.0, "stop": 764.62, "target": 874.0, "qty": 30, "lot": 30}}, "x")
+    TR.decide(con, "e1", "took", fill=815.0)
+    TR.close_mine(con, "e1", 975.0)
+    assert TR.get(con, "e1")["my_exit"] == 975.0
+    m = TR.edit_mine(con, "e1", buy=810.0, sell=990.0)                       # both prices corrected
+    g = TR.get(con, "e1")
+    assert m.startswith("Updated: sold at ₹990.00") and g["my_entry"] == 810.0 and g["my_exit"] == 990.0
+    t = con.execute("SELECT * FROM trades WHERE id=?", (g["trade_id"],)).fetchone()
+    assert t["entry"] == 810.0 and t["exit"] == 990.0 and t["net"] > 30 * 170
+    assert TR.edit_mine(con, "e1", clear_exit=True).startswith("Updated. The trade is open again")
+    assert TR.get(con, "e1")["my_exit"] is None
+    assert TR.untake(con, "e1").startswith("Undone") and TR.get(con, "e1")["status"] == "open"
+    assert con.execute("SELECT count(*) FROM trades").fetchone()[0] == 0

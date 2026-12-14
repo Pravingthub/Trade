@@ -358,13 +358,14 @@ function tradeCard(a, inPop) {
     <div class="grid">
       <div class="cell"><div class="k">Buy up to</div><div class="v num">₹${f(o.premium)}</div></div>
       <div class="cell"><div class="k">Stop (premium)</div><div class="v num bear">₹${f(o.stop)}</div></div>
-      <div class="cell"><div class="k">Target (premium)</div><div class="v num bull">${o.target ? "₹" + f(o.target) : "trail"}</div></div>
+      <div class="cell"><div class="k">1st target (premium)</div><div class="v num bull">${o.target ? "₹" + f(o.target) : "trail"}</div></div>
       <div class="cell"><div class="k">Quantity</div><div class="v num">${o.qty}</div><div class="muted">${o.over_budget ? "1 lot · over your risk limit" : (o.lots || 1) + " lot · risk ₹" + f(o.risk_rs, 0)}</div></div>
       <div class="cell"><div class="k">Exit by</div><div class="v num">15:15</div></div>
     </div>
     ${o.over_budget ? `<div class="read warn">One lot risks ₹${f(o.per_lot_risk, 0)}, more than your per-trade limit. Skip it, or take it knowing the risk is larger.</div>` : ""}
     ${o.estimated ? `<div class="read warn">Premiums are ESTIMATED (no live option quote). Check the real price in Kite before buying.</div>` : ""}
     <div class="muted">Index plan: ${esc(x.side.toUpperCase())} ${esc(x.instrument)} from ${f(x.entry)} · stop ${f(x.stop)} · target ${x.target < 1e8 ? f(x.target) : "trail"}. The option stop and target follow these index levels.</div>
+    <div style="margin-top:6px"><b>🔁 Trail:</b> book at the 1st target, or ride the trend and exit when a 5-minute candle closes back ${a.side === "short" ? "above" : "below"} the orange line (EMA 21), or at the stop. The desk tells you when.</div>
     ${(a.context || []).map(t => `<div class="muted" style="margin-top:4px">${esc(t)}</div>`).join("")}
     <div class="btns">${kiteForm(a)}
       <button onclick="copySym('${esc(o.symbol)}')">Copy ${esc(o.symbol)}</button>
@@ -472,6 +473,7 @@ function tiles() {
       <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(i.name)}</b>${vs}</div>
       <div class="px num ${d > 0 ? "up" : d < 0 ? "dn" : ""}">${f(i.price)}</div>
       <div class="num ${cls}">${i.change == null ? "waiting for the first tick" : `${i.change >= 0 ? "+" : ""}${f(i.change)} (${i.change_pct >= 0 ? "+" : ""}${f(i.change_pct)}%)`}</div>
+      ${i.market_now ? `<div class="meta">📍 ${esc(i.market_now)}</div>` : ""}
       <div class="meta">CPR ${f(i.cpr_bottom)}–${f(i.cpr_top)} · stance <b>${esc(i.stance.replace(/_/g, " "))}</b>${i.stance_weak ? ' <b class="weak">· WEAKENING</b>' : ""}${i.stale ? ' · <span class="bear">FEED STALE</span>' : ""}</div>
     </div></section>`;
   }).join("");
@@ -491,7 +493,7 @@ function now() {
   if (p != null) rows.push({ name: "PRICE NOW", price: p, now: true });
   rows.sort((a, b) => b.price - a.price);
   const near = rows.filter(r => r.now || p == null || Math.abs(r.price - p) <= Math.max(...i.levels.map(l => Math.abs(l.price - p))) );
-  $("now").innerHTML = `<p style="margin:0 0 8px">${esc(i.stance_reason)}</p>${i.stance_weak ? `<p class="read weakp" style="margin:0 0 8px">⚠️ ${esc(i.stance_weak)}</p>` : ""}${i.stance_cap ? `<p class="read warn" style="font-size:12px">${esc(i.stance_cap)}</p>` : ""}<div class="ladder">` + near.map(r => {
+  $("now").innerHTML = `${i.market_now ? `<p style="margin:0 0 8px;font-weight:600" class="${/Falling/.test(i.market_now) ? "bear" : /Rising/.test(i.market_now) ? "bull" : ""}">📍 ${esc(i.market_now)}</p>` : ""}<p style="margin:0 0 8px">${esc(i.stance_reason)}</p>${i.stance_weak ? `<p class="read weakp" style="margin:0 0 8px">⚠️ ${esc(i.stance_weak)}</p>` : ""}${i.stance_cap ? `<p class="read warn" style="font-size:12px">${esc(i.stance_cap)}</p>` : ""}<div class="ladder">` + near.map(r => {
     const cls = r.now ? "now" : r.name.startsWith("CPR") ? "cpr" : (p != null && r.price > p) ? "res" : "sup";
     const dist = r.now || p == null ? "" : `${r.price - p >= 0 ? "+" : ""}${f(r.price - p, 0)} pts`;
     return `<div class="lv ${cls}"><span>${esc(r.name)}</span><span class="num">${f(r.price)}</span><span class="num muted">${dist}</span></div>`;

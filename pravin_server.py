@@ -24,7 +24,7 @@ import json
 import math
 import re
 import threading
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -35,6 +35,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import pravin_backtest as B
 import pravin_drivers as DR
+import pravin_problems as PB
 import pravin_ticks as T
 from pravin_live import Alert, Watcher, enrich_setup
 from pravin_quant import IST, DailyGuard, RiskPolicy
@@ -358,6 +359,28 @@ def stance_weakening(w) -> str:
     return ""
 
 
+def market_now(w) -> str:
+    """One plain line: what the index has actually done since the open, whatever the stance says."""
+    try:
+        bars = w.builder.frame()
+    except Exception:
+        return ""
+    if len(bars) < 2:
+        return ""
+    o, c = float(bars["open"].iloc[0]), float(bars["close"].iloc[-1])
+    pts, pct = c - o, (c / o - 1) * 100
+    word = "Rising since the open" if pct >= 0.1 else "Falling since the open" if pct <= -0.1 else "Flat since the open"
+    parts = [f"{word}: {pts:+,.0f} pts ({pct:+.2f}%)"]
+    v = getattr(w, "vwap_level", None)
+    if v:
+        parts.append(f"{'above' if c > v else 'below'} VWAP {v:,.0f}")
+    row = w.indicators_now()
+    e = (row or {}).get("ema21")
+    if e is not None and e == e:
+        parts.append(f"{'above' if c > e else 'below'} EMA 21")
+    return " · ".join(parts)
+
+
 def ctx_with(ctx, bars):
     return B.SessionContext(ctx.day, bars, ctx.prev, ctx.cpr, ctx.pivots, ctx.width_label, ctx.width_pct_rank,
                             ctx.weekly_cpr, ctx.regime)
@@ -403,6 +426,7 @@ class Engine:
     catching_up: bool = False
     review_day: date | None = None                    # "review": a closed session shown from stored candles
     open_sugg: dict = field(default_factory=dict)     # live suggestions still being followed: id -> plan
+    riding: dict = field(default_factory=dict)        # taken trades past their 1st target, ridden on the EMA 21 trail
     kite: object = None                               # live only: for option quotes
     kite_key: str | None = None                       # the public API key: lets "Buy in Kite" pre-fill an order
     _nfo: dict = field(default_factory=dict)          # {"day": date, "rows": [...]}: NFO instruments, once a day
@@ -410,7 +434,14 @@ class Engine:
 
     def price(self, iid: str, ts: datetime, px: float) -> list[AlertRec]:
         with self.lock:
-            self.clock, self.last_real_tick = ts, datetime.now(IST)
+            wall = datetime.now(IST)
+            if self.mode == "live" and not self.catching_up and time(9, 15) <= wall.time() <= time(15, 30):
+                gaps = self.__dict__.setdefault("feed_gaps", [])          # for the end-of-day desk check
+                if self.last_real_tick is None:
+                    self.__dict__.setdefault("first_tick", wall)
+                elif (wall - self.last_real_tick).total_seconds() >= 90:
+                    gaps.append((self.last_real_tick, (wall - self.last_real_tick).total_seconds()))
+            self.clock, self.last_real_tick = ts, wall
             w = self.watchers.get(iid)
             if w is None:
                 return []
@@ -604,9 +635,11 @@ class Engine:
     def _follow(self, iid: str, ts: datetime, px: float) -> None:
         """Track every live suggestion: tell you when to skip it (it reversed before you got in) and,
         once you took it, when to get out (stop, target or 15:15). Also records each outcome."""
-        if not self.open_sugg:
+        if not self.open_sugg and not self.riding:
             return
         import pravin_trades as TR
+        if not self.catching_up:
+            self._trail(iid, ts, px)
         for sid, sg in list(self.open_sugg.items()):
             if sg.get("instrument") != iid:
                 continue
@@ -623,7 +656,7 @@ class Engine:
                     try:
                         TR.set_outcome(self.con, sid, res[0], res[1], ts)
                     except Exception as e:
-                        print("outcome not saved:", e)
+                        PB.note("outcome not saved", e)
                     self.open_sugg.pop(sid, None)
                 continue
             if res is None and waiting and not sg.get("warned"):
@@ -638,12 +671,18 @@ class Engine:
             if res:
                 kind = res[0]
                 maybe = rec is not None and rec.status == "open" and not waiting   # unanswered on the desk (maybe taken on Telegram)
-                if took or maybe:
+                if (took or maybe) and not sg.get("trail_done"):   # already out on the trail: no more alarms
+                    ema = self._ema_now(iid)
                     msg = {"stop": ("exit", "🛑 STOP HIT: EXIT NOW", "the index reached the stop. Sell the option now."),
-                           "target": ("profit", "🎯 TARGET HIT: SELL NOW", "the index reached the target. Book the profit."),
+                           "target": ("profit", "🎯 1st TARGET HIT: BOOK OR RIDE",
+                                      "the index reached the 1st target. Book the profit now, or ride the trend: exit when a "
+                                      "5-minute candle closes back " + ("below" if sg["side"] == "long" else "above")
+                                      + " EMA 21" + (f" (now {ema:,.0f})" if ema else "") + ". The desk will tell you."),
                            "time": ("exit", "⏰ 15:15: EXIT NOW", "time is up for the day. Sell the option now.")}[kind]
                     self._notice(rec, ts, msg[0], msg[1] if took else "IF YOU TOOK IT: " + msg[1],
                                  f"{self._name(iid)} at {px:,.0f}: {msg[2]}")
+                    if kind == "target":
+                        self.riding[sid] = {**sg, "took": took}
                 elif waiting:                          # not answered yet: say both what to skip and what to do if in
                     if kind == "stop":
                         self._notice(rec, ts, "cancel", "❌ DON'T TAKE IT",
@@ -656,8 +695,52 @@ class Engine:
                 try:
                     TR.set_outcome(self.con, sid, res[0], res[1], ts)
                 except Exception as e:
-                    print("outcome not saved:", e)
+                    PB.note("outcome not saved", e)
                 self.open_sugg.pop(sid, None)
+
+    def _ema_now(self, iid: str) -> float | None:
+        w = self.watchers.get(iid)
+        row = w.indicators_now() if w is not None else None
+        v = (row or {}).get("ema21")
+        return float(v) if v is not None and v == v else None
+
+    def _trail(self, iid: str, ts: datetime, px: float) -> None:
+        """The EMA 21 trail (12-year test, 14 Dec: lost half as much as exiting at the next level).
+        A taken trade gets one 'TRAIL EXIT' when a finished 5-minute candle closes back across EMA 21;
+        a ridden trade (past its 1st target) also gets the 15:15 exit."""
+        w = self.watchers.get(iid)
+        if w is None:
+            return
+        bars = w.builder.frame()
+        row = w.indicators_now()
+        live = [(sid, sg, "running") for sid, sg in self.open_sugg.items() if sg.get("instrument") == iid] + \
+               [(sid, sg, "riding") for sid, sg in self.riding.items() if sg.get("instrument") == iid]
+        for sid, sg, how in live:
+            rec = next((r for r in self.alerts if r.id == sid), None)
+            took = (rec is not None and rec.status == "took") or (how == "riding" and sg.get("took"))
+            if how == "running" and not took:
+                continue                               # only trades you are in get trail exits
+            if how == "riding" and ts.astimezone(IST).time() >= time(15, 15):
+                self._notice(rec, ts, "exit", "⏰ 15:15: EXIT NOW" if took else "IF YOU TOOK IT: ⏰ 15:15: EXIT NOW",
+                             f"{self._name(iid)} at {px:,.0f}: time is up for the day. Sell the option now.")
+                self.riding.pop(sid, None)
+                continue
+            if sg.get("trail_done") or row is None or not len(bars) or rec is None:
+                continue
+            try:
+                after = bars.index[-1] > datetime.fromisoformat(rec.at)
+            except (TypeError, ValueError):
+                after = False
+            close, ema = row.get("close"), row.get("ema21")
+            if not after or close is None or ema is None or ema != ema:
+                continue
+            d = 1 if sg["side"] == "long" else -1
+            if (float(close) - float(ema)) * d < 0:
+                sg["trail_done"] = True
+                self._notice(rec, ts, "exit", "🔁 TRAIL EXIT: SELL NOW" if took else "IF YOU TOOK IT: 🔁 TRAIL EXIT: SELL NOW",
+                             f"{self._name(iid)}: the 5-minute candle closed back {'below' if d == 1 else 'above'} EMA 21 "
+                             f"({float(ema):,.0f}). The trend broke: sell the option now.")
+                self.riding.pop(sid, None)
 
     NEWS_PAUSE_MIN = 15                                 # no new trade ideas this long after big news
     NEWS_ALERT_GAP_S = 600                              # at most one loud news alarm per 10 minutes
@@ -765,7 +848,7 @@ class Engine:
                 else:
                     self.tg.notify(text, loud=loud, key=f"notice-{n.id}")
             except Exception as e:
-                print("telegram failed:", e)
+                PB.note("telegram failed", e)
 
     def catch_up(self, bars: dict[str, pd.DataFrame], prefix: str = "⏪ Before the desk started: ") -> int:
         """Started mid-session: play today's finished 5-minute candles through the watchers first, so
@@ -851,7 +934,7 @@ class Engine:
                 try:
                     self.recorder.write(name, tick)
                 except Exception as e:                 # recording never stops the desk
-                    print("tick record failed:", e)
+                    PB.note("tick record failed", e)
 
     def _of_bars(self, iid: str) -> list[dict]:
         name = next((n for n, i in self.futures.items() if i == iid), None)
@@ -890,7 +973,7 @@ class Engine:
                         ask = next((float(x["price"]) for x in (q.get("depth") or {}).get("sell", []) if x.get("price")), 0.0)
                         premium, estimated = (ask or float(q.get("last_price") or 0)) or None, False
             except Exception as e:                     # quotes trouble: fall back to an estimate, clearly marked
-                print("option quote failed:", e)
+                PB.note("option quote failed", e)
         if expiry is None:                             # estimate: NIFTY's next Tuesday expiry
             expiry = today + timedelta(days=(1 - today.weekday()) % 7 or 7)
         T = max((expiry - today).days, 0.3) / 365
@@ -925,7 +1008,7 @@ class Engine:
                     try:
                         self.tg.notify(text, loud=False, key=f"paused-{rec.id}")
                     except Exception as e:
-                        print("telegram failed:", e)
+                        PB.note("telegram failed", e)
                 return rec
         if a.kind == "setup":
             a = enrich_setup(a, w.iid, a.at, (self.derivs_fn() if self.derivs_fn else {}) or {}, self._of_bars(w.iid))
@@ -945,14 +1028,14 @@ class Engine:
                 if data:
                     data["indicators"], data["big_money"] = info, bmi
             except Exception as e:
-                print("indicator line failed:", e)
+                PB.note("indicator line failed", e)
             verdict = None
             if data and data.get("side"):
                 try:                                   # the cross-checks: trend, VWAP, other index, chasing, room, chop
                     verdict = self._checks(w, a, data)
                     data["verdict"] = verdict.as_dict()
                 except Exception as e:
-                    print("checks failed:", e)
+                    PB.note("checks failed", e)
             if data and not self.catching_up:
                 try:
                     d = 1 if data["side"] == "long" else -1
@@ -964,13 +1047,13 @@ class Engine:
                     import pravin_trades as TR
                     a.text = TR.trade_text(tag, plan, data, details=a.text, valid_min=self.ACT_FOR_MIN)
                 except Exception as e:
-                    print("option plan failed:", e)
+                    PB.note("option plan failed", e)
             elif data and self.catching_up and self.mode == "live":
                 try:                                   # an idea from before a restart: the option, premium estimated
                     d = 1 if data["side"] == "long" else -1
                     data["option_plan"] = self._option_for(w, data["entry"], d, data["stop"], data["target"], a.at, quote=False)
                 except Exception as e:
-                    print("option plan failed:", e)
+                    PB.note("option plan failed", e)
             if verdict is not None:
                 import pravin_checks as CK
                 first, _, rest = a.text.partition("\n")    # the tag line stays first; the verdict right under it
@@ -1003,7 +1086,7 @@ class Engine:
                     NT.remember_alert(aid, a.data)
                 L.route(self.tg, a, self.paper)
             except Exception as e:                     # Telegram problems never stop the desk
-                print("telegram failed:", e)
+                PB.note("telegram failed", e)
         return rec
 
     def ideas(self, now: datetime) -> list[dict]:
@@ -1017,7 +1100,7 @@ class Engine:
             with self.lock:
                 return TR.ideas(self.con, day)
         except Exception as e:
-            print("ideas list failed:", e)
+            PB.note("ideas list failed", e)
             return []
 
     def mark_closed(self, aid: str, exit_price: float) -> None:
@@ -1139,7 +1222,7 @@ class Engine:
             if fl and fv and px:                       # the futures VWAP in index points (minus today's premium)
                 overlays["vwap"] = round(fv - (fl - px), 2)
         except Exception as e:
-            print("chart overlays failed:", e)
+            PB.note("chart overlays failed", e)
         return {"bars": [{"t": b["ts"].isoformat(), "o": b["open"], "h": b["high"], "l": b["low"], "c": b["close"]}
                          for b in bars], "cpr": [float(c.bottom), float(c.top)], "lines": lines, "overlays": overlays}
 
@@ -1164,6 +1247,7 @@ class Engine:
                              "vs_cpr": None if px is None else ("above" if px > c.top else "below" if px < c.bottom else "inside"),
                              "stance": w.stance.stance, "stance_reason": last_stance.reason if last_stance else "Waiting for the open.",
                              "stance_cap": self._cap_note(w), "stance_weak": stance_weakening(w),
+                             "market_now": market_now(w),
                              "stance_history": [{"at": h.at, "new": h.new, "reason": h.reason} for h in w.stance.history][-8:],
                              "levels": lv, "stale": w.stale, "derivs": M.summary_lines(derivs, iid),
                              "orderflow": self._of_bars(iid)[-8:], "drivers": self._drv_view(iid),
@@ -1192,7 +1276,7 @@ class Engine:
             try:
                 ctx.update(context_panel(real_now))
             except Exception as e:
-                print("context panel failed:", e)
+                PB.note("context panel failed", e)
         self._ctx_cache = (real_now, ctx)
         return ctx
 
@@ -1296,7 +1380,7 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
                     tg.notify(f"🧮 Yesterday's official close used for the CPR · {fixed}", loud=False,
                               key=f"offclose-{iid}-{today}")
         except Exception as ex:
-            print("official close check failed:", ex)
+            PB.note("official close check failed", ex)
         daily = B._date_index(store.load(iid, "day"))
         rep = B.latest_results(iid) or {"results": []}
         validated = {r["strategy"]["id"] for r in rep["results"] if r["verdict"]["status"] == "candidate_for_paper_trading"}
@@ -1416,7 +1500,7 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
             _on_ticks(ticks)
         except Exception:                                  # never lose ticks silently: the error goes to the log
             import traceback
-            print("tick handling failed:\n" + traceback.format_exc(), flush=True)
+            PB.note("tick handling failed", traceback.format_exc()[-300:])
 
     def _on_ticks(ticks):
         now = datetime.now(IST)
@@ -1424,7 +1508,7 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
             try:
                 depth.add(ticks)
             except Exception as ex:                        # recording never stops the desk
-                print("depth record failed:", ex)
+                PB.note("depth record failed", ex)
         for t in ticks:
             kind, name = routes.get(t["instrument_token"], (None, None))
             if kind == "index":
@@ -1479,7 +1563,7 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
                     opt_tokens.update(new)
                     depth.describe({k: picks[k] for k in new})
             except Exception as ex:
-                print("option subscribe failed:", ex)
+                PB.note("option subscribe failed", ex)
             threading.Event().wait(300)
         if depth is not None:
             depth.flush()
@@ -1491,7 +1575,7 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
                 M.snapshot(e.kite, datetime.now(IST).date())
                 e.version += 1
             except Exception as ex:                       # never stops the price feed
-                print("derivatives snapshot failed:", ex)
+                PB.note("derivatives snapshot failed", ex)
             threading.Event().wait(180)
     threading.Thread(target=derivs_loop, daemon=True).start()
 
@@ -1699,10 +1783,25 @@ def create_app(get_engine, kite_factory=None, password: str | None = None):
                     msg = TR.close_mine(J.connect(), sid, px, form.get("notes", ""))
                     if e is not None and msg.startswith("Recorded"):
                         e.mark_closed(sid, px)
+            elif action == "edit":                       # correct your buy / sell price, or take the exit back off
+                def num(k):
+                    v = (form.get(k) or "").replace(",", "").strip()
+                    return float(v) if v else None
+                try:
+                    buy, sell = num("buy"), num("sell")
+                except ValueError:
+                    msg = "Please enter numbers."
+                else:
+                    msg = TR.edit_mine(J.connect(), sid, buy, sell, clear_exit=form.get("clear") == "1")
+            elif action == "untake":
+                msg = TR.untake(J.connect(), sid)
+                rec = next((r for r in e.alerts if r.id == sid), None) if e is not None else None
+                if rec is not None and msg.startswith("Undone"):
+                    rec.status = "open"
             else:
                 msg = "Unknown action."
         except Exception as ex:                          # say what went wrong instead of a blank server error
-            print("trade action failed:", repr(ex))
+            PB.note("trade action failed", ex)
             msg = f"Not recorded: {ex}"
         if request.headers.get("x-desk") == "1":         # the desk's own buttons want the message, not a page
             return JSONResponse({"message": msg})
@@ -1942,6 +2041,61 @@ def _poll_news() -> list[dict]:
         con.close()
 
 
+def desk_check(e, now: datetime) -> str:
+    """The desk checks itself at the end of the day, so you don't have to find the problems.
+    Lists only what needs attention; forward it to Claude if anything looks wrong."""
+    import pravin_scorecard as SC
+    day = now.date()
+    issues, good = [], []
+    first = getattr(e, "first_tick", None)
+    if first is None:
+        issues.append("No live prices today at all: was the Zerodha login done?")
+    elif first.time() > time(9, 25):
+        issues.append(f"The desk went live only at {first:%H:%M} (Zerodha login). Cards before that were missed.")
+    else:
+        good.append(f"live from {first:%H:%M}")
+    gaps = getattr(e, "feed_gaps", [])
+    if gaps:
+        worst = max(gaps, key=lambda g: g[1])
+        issues.append(f"Live prices stopped {len(gaps)} time(s); the longest was {worst[1] / 60:.0f} min from {worst[0]:%H:%M}.")
+    else:
+        good.append("no feed gaps")
+    cards = [r for r in e.alerts if r.kind == "setup" and r.data and r.data.get("side")
+             and datetime.fromisoformat(r.at).astimezone(IST).date() == day]
+    sent = [r for r in cards if r.status != "missed"]
+    v = Counter((r.data.get("verdict") or {}).get("emoji", "?") for r in sent)
+    good.append(f"{len(sent)} cards sent ({v.get('🟢', 0)} 🟢 · {v.get('🟡', 0)} 🟡 · {v.get('🔴', 0)} 🔴)")
+    unmarked = [r for r in sent if r.status == "open"]
+    if unmarked:
+        issues.append(f"{len(unmarked)} card(s) not marked as taken or skipped: mark them on the ideas tab so the "
+                      "scorecard can learn from your choices.")
+    rows = [{"created_at": r.at, "instrument": r.iid} for r in cards]
+    for iid, w in e.watchers.items():
+        try:
+            bars = w.builder.frame()
+            if bars.index.tz is None:
+                bars = bars.tz_localize(IST)
+            for line in SC.big_moves(bars, rows, iid):
+                issues.append("Missed move: " + line.strip())
+        except Exception as ex:
+            PB.note("desk check: moves failed", ex)
+        st = [h for h in w.stance.history]
+        flips = sum(1 for h in st if h.new in ("LONG_BIAS", "SHORT_BIAS", "NEUTRAL"))
+        if flips >= 4:
+            issues.append(f"{w.name}: the stance changed {flips} times (choppy day).")
+    probs = PB.today(day)
+    if probs:
+        kinds = Counter(p[1] for p in probs)
+        issues.append("Errors the desk recovered from: " + ", ".join(f"{k} x{n}" for k, n in kinds.most_common(5))
+                      + ". Forward this to Claude.")
+    L = [f"🩺 Desk check, {now:%a %d %b}: " + ("all clear" if not issues else f"{len(issues)} thing(s) to look at")]
+    L.append("✅ " + " · ".join(good))
+    L += ["⚠️ " + x for x in issues]
+    if issues:
+        L.append("If anything here looks wrong, forward this message to Claude.")
+    return "\n".join(L)
+
+
 FEED_RESTART_AFTER_S = 60          # after the 2-minute "no prices" alert, wait this long, then reconnect
 FEED_RESTARTS_PER_DAY = 3
 FEED_RESTART_GAP_MIN = 10
@@ -2073,7 +2227,7 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 for m in sd_msgs:
                     cur.external_notice(*m)
             except Exception as ex:
-                print("straddle step failed:", ex)
+                PB.note("straddle step failed", ex)
         if market and cur is not None and cur.mode == "live" and (last_news is None or (now - last_news).total_seconds() >= 120):
             last_news = now                            # sudden news: every 2 minutes during the session
             try:
@@ -2081,17 +2235,27 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 health.note_news(True, now)
             except Exception as ex:
                 health.note_news(False, now)
-                print("news check failed:", ex)
+                PB.note("news check failed", ex)
         try:
             health.check(now, cal.is_session(now.date()), bool(live and load_token()), holder["engine"], market)
             if holder["engine"] is not None:
                 holder["engine"].health = health.snapshot()
         except Exception as ex:
-            print("health check failed:", ex)
+            PB.note("health check failed", ex)
         eng = holder["engine"]
         if market and eng is not None and eng.mode == "live" and health.feed_down and health.feed_down_since \
                 and (now - health.feed_down_since).total_seconds() >= FEED_RESTART_AFTER_S and now.time() < time(15, 15):
             await asyncio.to_thread(feed_recover, getattr(eng, "kite", None), tg, url, now)
+        if live and eng is not None and eng.mode == "live" and time(15, 22) <= now.time() < time(15, 31) \
+                and f"deskcheck-{now.date()}" not in done:
+            done.add(f"deskcheck-{now.date()}")
+            try:
+                text = desk_check(eng, now)
+                print(text, flush=True)
+                if tg:
+                    tg.notify(text, loud=False, key=f"deskcheck-{now.date()}")
+            except Exception as ex:
+                PB.note("desk check failed", ex)
         if live and now.time() >= time(15, 50) and last_session_of_week_(now.date(), cal.is_session) \
                 and f"scorecard-{now.date()}" not in done:
             done.add(f"scorecard-{now.date()}")

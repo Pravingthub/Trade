@@ -399,7 +399,7 @@ def test_a_taken_trade_gets_an_exit_call_at_the_stop_and_target(day):
     rec.status = "took"
     sent.clear()
     e._follow("NIFTY50", at + timedelta(minutes=30), 25580.0)                # short hit its target
-    assert sent and sent[0].startswith("🎯 TARGET HIT: SELL NOW") and "tk-setup" not in str(e.open_sugg)
+    assert sent and sent[0].startswith("🎯 1st TARGET HIT: BOOK OR RIDE") and "tk-setup" not in str(e.open_sugg)
     rec2 = _live_idea(e, "late-setup", at + timedelta(minutes=40))
     sent.clear()
     e._follow("NIFTY50", at + timedelta(minutes=45), 25830.0)                # target before you got in
@@ -949,3 +949,51 @@ def test_a_silent_feed_reconnects_by_itself_at_most_three_times(tmp_path):
     assert exits == [75, 75, 75] and "3 of 3" in sent[-1]
     assert PS.feed_recover(Kite(), TG(), "https://x", t0 + timedelta(minutes=60), f, exits.append) == "gave up"
     assert "3 automatic reconnects didn't fix it" in sent[-1] and len(exits) == 3
+
+
+def test_the_ema21_trail_tells_you_when_to_exit_a_taken_trade(day):
+    import pandas as pd
+    e, _ = day
+    w = e.watchers["NIFTY50"]
+    mode0 = e.mode
+    e.mode = "live"
+    try:
+        at = datetime(2026, 12, 10, 12, 45, tzinfo=IST)
+        rec = e._alert(w, Alert("pe-trail", "setup", "NIFTY: pe", at,
+                                {"instrument": "NIFTY50", "side": "short", "entry": 25800.0, "stop": 25830.0, "target": 25760.0,
+                                 "qty": 65, "reaction": True, "name": "Level reaction: broke below PDL"}))
+        e.open_sugg[rec.id] = {**rec.data, "id": rec.id}
+        rec.status = "took"
+        bars = pd.DataFrame({"open": [1.0, 1.0], "high": [1.0, 1.0], "low": [1.0, 1.0], "close": [1.0, 1.0]},
+                            index=pd.DatetimeIndex([at, at + timedelta(minutes=30)]))
+        w.builder.frame = lambda: bars
+        w.indicators_now = lambda: {"close": 25750.0, "ema21": 25770.0}            # still below EMA 21: ride on
+        e._follow("NIFTY50", at + timedelta(minutes=31), 25755.0)                    # past the 1st target 25,760
+        assert rec.id in e.riding and any("1st TARGET HIT: BOOK OR RIDE" in r.text for r in e.alerts)
+        w.indicators_now = lambda: {"close": 25775.0, "ema21": 25768.0}            # a close back above EMA 21
+        e._follow("NIFTY50", at + timedelta(minutes=36), 25776.0)
+        assert any("TRAIL EXIT: SELL NOW" in r.text and "back above EMA 21 (25,768)" in r.text for r in e.alerts)
+        assert rec.id not in e.riding
+        n = len(e.alerts)
+        e._follow("NIFTY50", at + timedelta(minutes=41), 25780.0)
+        assert len(e.alerts) == n                                                    # said once
+    finally:
+        e.mode = mode0
+
+
+def test_the_desk_checks_itself_at_the_end_of_the_day(day):
+    """14 Dec: 'every now and then I have to find something and ask you to fix it.' The desk now reports its own
+    problems: a late start, feed gaps, unmarked cards, big moves with no card, choppy stance, recovered errors."""
+    import pravin_problems as PB
+    e, _ = day
+    now = datetime(2026, 12, 14, 15, 25, tzinfo=IST)
+    e.first_tick = now.replace(hour=13, minute=50)
+    e.feed_gaps = [(now.replace(hour=13, minute=51), 3600.0)]
+    PB.reset()
+    PB.note("indicator line failed", ValueError("boom"))
+    PB.LOG[-1] = (now, *PB.LOG[-1][1:])
+    t = PS.desk_check(e, now)
+    assert t.startswith("🩺 Desk check, Mon 14 Dec:") and "thing(s) to look at" in t
+    assert "went live only at 13:50" in t and "longest was 60 min from 13:51" in t
+    assert "indicator line failed x1" in t and "forward this message to Claude" in t
+    PB.reset()

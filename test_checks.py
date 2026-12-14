@@ -48,3 +48,10 @@ def test_chasing_room_and_other_index_move():
                     ind={**UP, "close": 64300.0, "ema9": 64350.0, "ema21": 64380.0}, fut_price=64350, fut_vwap=64400,
                     big_money_score=2, other_move_pct=-0.2)
     assert good.emoji == "🟢" and good.warnings == []
+
+
+def test_with_the_trend_is_marked_in_the_headline():
+    v = CK.check(iid="NIFTY50", side="short", at=AT, entry=25870, stop=25890, target=25820, ind=UP)
+    assert v.trend is True and v.headline.endswith("✅ WITH THE TREND")
+    v = CK.check(iid="NIFTY50", side="long", at=AT, entry=25870, stop=25850, target=25920, ind=UP)
+    assert v.trend is False and "WITH THE TREND" not in v.headline

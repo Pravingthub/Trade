@@ -80,3 +80,25 @@ def test_premarket_and_cutoff():
     assert e.on_bar(101, at(29)) is None                    # 09:44 still standing aside
     assert e.on_bar(101, at(31)).new == "LONG_BIAS"         # 09:46 re-evaluated
     assert e.on_bar(101, at(5 * 60 + 20)).new == "DONE_FOR_DAY"   # 14:35
+
+
+def test_14_dec_a_gap_up_that_falls_from_the_open_is_not_called_bullish_for_long():
+    """14 Dec: NIFTY opened 25,989 above the CPR top 25,865 and fell from the first candle; the desk said
+    LONG BIAS until 10:45 and only 'weakening' after that."""
+    e = StanceEngine("NIFTY", cpr_top=25865.17, cpr_bottom=25751.90)
+    e.on_open(25989.15, at(0))
+    assert e.stance == "LONG_BIAS"
+    kw = dict(day_open=25989.15, or_high=25995.0, or_low=25930.0, vwap=25960.0, ema21=25955.0)
+    assert e.on_bar(25970, at(35), **kw) is None                       # 09:50: still above VWAP: no change
+    c = e.on_bar(25940, at(45), **kw)                                   # 10:00: below the open, EMA 21 and VWAP
+    assert c.new == "NEUTRAL" and "Gap up not holding" in c.reason
+    assert e.on_bar(25900, at(80), **kw) is None                       # above the CPR but below VWAP: stays NEUTRAL
+    c = e.on_bar(25980, at(120), **{**kw, "vwap": 25950.0, "ema21": 25940.0})   # back above everything: long again
+    assert c.new == "LONG_BIAS"
+
+
+def test_a_gap_down_that_fails_below_the_morning_range():
+    e = StanceEngine("BANKNIFTY", cpr_top=64381.0, cpr_bottom=64040.0)
+    e.on_open(63900, at(0))
+    c = e.on_bar(64000, at(45), day_open=63900, or_high=63980, or_low=63850, vwap=63950, ema21=63960)
+    assert c.new == "NEUTRAL" and "Gap down failed" in c.reason
