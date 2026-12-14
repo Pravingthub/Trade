@@ -112,40 +112,62 @@ REACT_BUF_PCT = 0.03        # stop placed this far beyond the candle / level
 REACT_TEXT = {"break_down": "broke below", "break_up": "broke above", "reject": "was rejected at", "reclaim": "bounced off"}
 
 
+ZONE_PCT = 0.06        # levels closer than this (% of price) act as one zone: no CE at one and PE at the next
+MIN_TARGET_R = 1.0     # the 1st target is the first level at least this many times the risk away
+
+
+def zones(levels: dict[str, float], ref: float) -> list[dict]:
+    """Levels within ZONE_PCT of each other merged into one zone (low, high, the names in it)."""
+    pts = sorted((float(v), k) for k, v in levels.items() if v)
+    out: list[dict] = []
+    gap = ref * ZONE_PCT / 100
+    for v, k in pts:
+        if out and v - out[-1]["high"] <= gap:
+            out[-1]["high"] = v
+            out[-1]["names"].append(k)
+        else:
+            out.append({"low": v, "high": v, "names": [k]})
+    return out
+
+
 def level_reactions(bars: pd.DataFrame, levels: dict[str, float]) -> list[dict]:
-    """What the candle that just closed did at a key level: a break, a rejection or a bounce.
-    One idea per direction (the level nearest the close). Untested: an idea for you to judge."""
+    """What the candle that just closed did at a key level (or a zone of levels close together): a break,
+    a rejection or a bounce. One idea per candle, the level nearest the close; a candle that gives a long
+    idea at one level and a short idea at another gives none (the levels disagree). Untested."""
     if bars is None or len(bars) < 2:
         return []
     o, h, lo, c = (float(bars[x].iloc[-1]) for x in ("open", "high", "low", "close"))
     pc = float(bars["close"].iloc[-2])
     buf = c * REACT_BUF_PCT / 100
     found = {}
-    for name, L in levels.items():
-        if not L:
-            continue
-        L = float(L)
+    for z in zones(levels, c):
+        zl, zh = z["low"], z["high"]
         ev = None
-        if pc >= L > c:
-            ev = ("break_down", -1, max(h, L) + buf)
-        elif pc <= L < c:
-            ev = ("break_up", 1, min(lo, L) - buf)
-        elif h >= L > c and pc < L and c < o:
-            ev = ("reject", -1, h + buf)
-        elif lo <= L < c and pc > L and c > o:
-            ev = ("reclaim", 1, lo - buf)
+        if pc >= zl > c:
+            ev = ("break_down", -1, max(h, zh) + buf, zl)
+        elif pc <= zh < c:
+            ev = ("break_up", 1, min(lo, zl) - buf, zh)
+        elif h >= zl > c and pc < zl and c < o:
+            ev = ("reject", -1, max(h, zl) + buf, zl)
+        elif lo <= zh < c and pc > zh and c > o:
+            ev = ("reclaim", 1, min(lo, zh) - buf, zh)
         if ev is None:
             continue
-        kind, d, stop = ev
+        kind, d, stop, L = ev
+        name = " / ".join(z["names"])
         if d not in found or abs(c - L) < abs(c - found[d]["price"]):
-            found[d] = {"kind": kind, "direction": d, "level": name, "price": L, "entry": c, "stop": stop}
+            found[d] = {"kind": kind, "direction": d, "level": name, "members": list(z["names"]), "price": L,
+                        "entry": c, "stop": stop}
+    if len(found) > 1:                     # a long and a short idea on the same candle: the levels disagree
+        return []
     out = []
     srt = sorted((float(v), k) for k, v in levels.items() if v)
     for d, e in found.items():
         risk = abs(e["entry"] - e["stop"])
         if risk <= 0:
             continue
-        beyond = [(v, k) for v, k in srt if (v > e["entry"] + 0.25 * risk if d == 1 else v < e["entry"] - 0.25 * risk)]
+        beyond = [(v, k) for v, k in srt if (v >= e["entry"] + MIN_TARGET_R * risk if d == 1
+                                             else v <= e["entry"] - MIN_TARGET_R * risk)]
         nxt = (beyond[0] if d == 1 else beyond[-1]) if beyond else None
         e["target"], e["target_name"] = (nxt if nxt else (e["entry"] + d * 1.5 * risk, "1.5x the risk"))
         e["rr"] = abs(e["target"] - e["entry"]) / risk
@@ -328,7 +350,8 @@ class Watcher:
         out = []
         armed = {k: v for k, v in self.reaction_levels().items() if k not in mem}   # a level still cooling down
         for e in level_reactions(bars, armed):                                        # never hides another level's break
-            mem[e["level"]] = (at, e["price"])
+            for m in e.get("members", [e["level"]]):                  # the whole zone cools down
+                mem[m] = (at, e["price"])
             d, side = e["direction"], ("LONG" if e["direction"] == 1 else "SHORT")
             st = self.stance.stance
             agree = ("with the stance" if (st == "LONG_BIAS" and d == 1) or (st == "SHORT_BIAS" and d == -1) else

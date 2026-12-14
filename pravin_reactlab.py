@@ -68,7 +68,8 @@ def events(ctxs, daily, intraday, iid: str) -> list[dict]:
                     mem.pop(name)
             armed = {n: v for n, v in lv.items() if n not in mem}
             for e in LV.level_reactions(b.iloc[: k + 1], armed):
-                mem[e["level"]] = (k, e["price"])
+                for m in e.get("members", [e["level"]]):
+                    mem[m] = (k, e["price"])
                 d = e["direction"]
                 risk = abs(close - e["stop"])
                 beyond = sorted(v for v in lv.values() if (v - close) * d >= 0.25 * risk)

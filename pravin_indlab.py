@@ -307,7 +307,8 @@ def reaction_trades(ctxs, qty: int, slippage: float) -> list[tuple]:
             for e in LV.level_reactions(b.iloc[: k + 1], lv):
                 if e["level"] in mem:
                     continue
-                mem[e["level"]] = (k, e["price"])
+                for m in e.get("members", [e["level"]]):
+                    mem[m] = (k, e["price"])
                 st = B.Setup(k, e["direction"], e["stop"], e["target"])
                 t = B.simulate(ctx, st, "LR", qty, slippage)
                 if t is None:

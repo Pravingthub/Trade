@@ -357,6 +357,7 @@ def test_live_untested_setups_come_with_full_details_labelled_unproven(day):
     assert rec.text.startswith("🟡 UNPROVEN · PAPER TRADE") and "✅ BUY at:" in rec.text and "🛑 STOP:" in rec.text
     act = e._action(at + timedelta(minutes=1), [])
     assert act["type"] == "trade" and act["unproven"] and act["option"]["premium"] > 0
+    e.open_sugg.clear()                                  # the first idea has finished: one idea per index at a time
     rec2 = e._alert(w, Alert("v-setup", "setup", "NIFTY: test", at + timedelta(minutes=5), {**base, "validated": True}))
     assert rec2.text.startswith("🟢 TRADE NOW\n") and "NIFTY" in rec2.text
 
@@ -903,6 +904,7 @@ def test_ideas_stay_after_the_close(monkeypatch, tmp_path):
 
 def test_an_opposite_card_says_exit_the_earlier_one_and_every_card_gets_a_verdict(day):
     e, _ = day
+    e.open_sugg.clear()
     w = e.watchers["NIFTY50"]
     mode0 = e.mode
     e.mode = "live"
@@ -913,6 +915,11 @@ def test_an_opposite_card_says_exit_the_earlier_one_and_every_card_gets_a_verdic
         ce = e._alert(w, Alert("ce1", "setup", "NIFTY: ce", at, {**base, "side": "long", "stop": 25847.0, "target": 25908.0}))
         e.open_sugg[ce.id] = dict(ce.data)
         ce.status = "took"
+        first = e._alert(w, Alert("pe0", "setup", "NIFTY: pe", at + timedelta(minutes=5),
+                                  {**base, "side": "short", "entry": 25865.0, "stop": 25880.0, "target": 25800.0,
+                                   "name": "Level reaction: was rejected at R1"}))
+        assert first.kind == "linked"                              # the first reversal: a warning on the CE you took
+        assert any(r.kind == "notice" and "REVERSAL: CONSIDER EXITING" in r.text for r in e.alerts)
         pe = e._alert(w, Alert("pe1", "setup", "NIFTY: pe", at + timedelta(minutes=10),
                                {**base, "side": "short", "entry": 25860.0, "stop": 25880.0, "target": 25800.0,
                                 "name": "Level reaction: broke below Pivot"}))
@@ -954,6 +961,7 @@ def test_a_silent_feed_reconnects_by_itself_at_most_three_times(tmp_path):
 def test_the_ema21_trail_tells_you_when_to_exit_a_taken_trade(day):
     import pandas as pd
     e, _ = day
+    e.open_sugg.clear()
     w = e.watchers["NIFTY50"]
     mode0 = e.mode
     e.mode = "live"
@@ -997,3 +1005,35 @@ def test_the_desk_checks_itself_at_the_end_of_the_day(day):
     assert "went live only at 13:50" in t and "longest was 60 min from 13:51" in t
     assert "indicator line failed x1" in t and "forward this message to Claude" in t
     PB.reset()
+
+
+def test_one_idea_per_index_a_reversal_warns_the_running_idea_instead_of_a_new_card(day):
+    """14 Dec 12:35 NIFTY CE (broke above Weekly pivot) then 12:40 NIFTY PE (rejected at Weekly CPR top)."""
+    e, _ = day
+    e.open_sugg.clear()
+    w = e.watchers["NIFTY50"]
+    mode0 = e.mode
+    e.mode = "live"
+    try:
+        at = datetime(2026, 12, 14, 12, 35, tzinfo=IST)
+        base = {"instrument": "NIFTY50", "qty": 65, "reaction": True}
+        ce = e._alert(w, Alert("ce", "setup", "NIFTY: ce", at, {**base, "side": "long", "entry": 25888.85, "stop": 25841.28,
+                                                                   "target": 25903.35, "name": "Level reaction: broke above Weekly pivot"}))
+        assert ce.kind == "setup"
+        e.open_sugg[ce.id] = {**ce.data, "id": ce.id}
+        same = e._alert(w, Alert("ce2", "setup", "NIFTY: ce2", at + timedelta(minutes=3),
+                                 {**base, "side": "long", "entry": 25895.0, "stop": 25880.0, "target": 25930.0,
+                                  "name": "Level reaction: broke above R1"}))
+        assert same.kind == "linked" and "same direction" in same.text
+        pe = e._alert(w, Alert("pe", "setup", "NIFTY: pe", at + timedelta(minutes=5),
+                               {**base, "side": "short", "entry": 25884.10, "stop": 25907.27, "target": 25865.17,
+                                "name": "Level reaction: was rejected at Weekly CPR top"}))
+        assert pe.kind == "linked" and "reversal warning" in pe.text
+        assert any(r.kind == "notice" and "REVERSAL against the 12:35" in r.text for r in e.alerts)
+        assert e.open_sugg[ce.id]["challenged"]
+        pe2 = e._alert(w, Alert("pe2", "setup", "NIFTY: pe2", at + timedelta(minutes=15),
+                                {**base, "side": "short", "entry": 25860.0, "stop": 25880.0, "target": 25800.0,
+                                 "name": "Level reaction: broke below CPR top"}))
+        assert pe2.kind == "setup"                                  # the reversal held: now a normal card
+    finally:
+        e.mode = mode0

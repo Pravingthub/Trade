@@ -575,7 +575,7 @@ function feed() {
   $("acount").textContent = a.length ? `${a.length} today` : "";
   $("feed").innerHTML = a.length ? a.map(x => {
     const fresh = !seen.has(x.id); seen.add(x.id);
-    const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝", driver: "⚖️", notice: "⚠️", news: "📰", paused: "⏸" }[x.kind] || "•";
+    const icon = { setup: "🟢", stance: "🧭", level: "📍", feed: "📡", paper: "📝", driver: "⚖️", notice: "⚠️", news: "📰", paused: "⏸", linked: "🔗" }[x.kind] || "•";
     const acts = x.kind === "setup" ? (x.status === "open"
       ? `<div class="acts"><button onclick="act('${x.id}','took')">✅ I took it</button><button onclick="act('${x.id}','skip')">⏭ Skipped</button></div>`
       : x.status === "took" ? `<div class="acts"><span class="m">Marked: took</span> <button onclick="exited('${x.id}')">🏁 I exited</button></div>`

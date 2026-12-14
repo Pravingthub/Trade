@@ -368,3 +368,19 @@ def test_a_cooling_level_never_hides_another_levels_break_and_vwap_is_a_level():
     w.builder.frame = lambda: b
     got = w._reactions(day_t(w, 40))
     assert [x.data["level"] for x in got if x.data] == ["Far"]
+
+
+def test_levels_close_together_act_as_one_zone_and_a_candle_never_gives_both_directions():
+    import pandas as pd
+    lv = {"Weekly pivot": 25888.0, "Weekly CPR top": 25900.0, "R1": 26000.0, "S1": 25700.0}
+    up = pd.DataFrame({"open": [25880.0, 25885.0], "high": [25886.0, 25897.0], "low": [25875.0, 25884.0],
+                       "close": [25884.0, 25895.0]})
+    assert L.level_reactions(up, lv) == []          # inside the zone 25,888-25,900: no CE at the lower edge
+    up2 = up.assign(high=[25886.0, 25915.0], close=[25884.0, 25910.0])
+    got = L.level_reactions(up2, lv)
+    assert len(got) == 1 and got[0]["kind"] == "break_up" and got[0]["level"] == "Weekly pivot / Weekly CPR top"
+    assert got[0]["members"] == ["Weekly pivot", "Weekly CPR top"] and got[0]["rr"] >= 1.0
+    both = pd.DataFrame({"open": [25960.0, 25995.0], "high": [25990.0, 26010.0], "low": [25950.0, 25940.0],
+                         "close": [25985.0, 25945.0]})
+    lv2 = {"A": 25950.0, "B": 26000.0}               # reject at 26,000 and bounce at 25,950 in one candle
+    assert all(len({e["direction"] for e in L.level_reactions(both, lv2)}) <= 1 for _ in [0])

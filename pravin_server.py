@@ -830,7 +830,7 @@ class Engine:
             sym = plan.get("symbol") or (rec.data or {}).get("headline", "")[:40]
             exp = plan.get("expiry", "")
             title = f"{headline}: {sym}" + (f" ({exp})" if exp else "")
-            nid, iid, for_id = f"{rec.id}-{style}", rec.iid, rec.id
+            nid, iid, for_id = nid or f"{rec.id}-{style}", rec.iid, rec.id
         else:
             title, iid, for_id = headline, "", None
             nid = nid or f"day-{style}-{ts:%Y%m%d%H%M}"
@@ -1010,6 +1010,10 @@ class Engine:
                     except Exception as e:
                         PB.note("telegram failed", e)
                 return rec
+        if a.kind == "setup" and a.data and a.data.get("side"):
+            linked = self._one_idea_per_index(w, a)
+            if linked is not None:
+                return linked
         if a.kind == "setup":
             a = enrich_setup(a, w.iid, a.at, (self.derivs_fn() if self.derivs_fn else {}) or {}, self._of_bars(w.iid))
             dl = self.drivers.line(self._drv_view(w.iid))
@@ -1153,6 +1157,58 @@ class Engine:
             return (f"Stance changes used up for today ({used} of {w.stance.max_changes}): the stance is frozen to "
                     "stop flip-flopping. No new bias until tomorrow; protective changes (stand aside, done) still apply.")
         return None
+
+    def _one_idea_per_index(self, w: Watcher, a: Alert) -> AlertRec | None:
+        """One idea per index at a time (14 Dec 2026: a CE at 12:35 and a PE at 12:40 on NIFTY).
+        While an earlier card on this index is still running (no stop, target or trail exit yet):
+          same direction  → no new card; a note that the running idea got another signal
+          opposite        → no new card; a warning on the running idea ("in trouble, consider exiting").
+                            The running idea is then marked challenged, so if the reversal holds, the next
+                            opposite signal comes as a normal card.
+        Nothing is lost: each of these is on the desk's alerts list (and the warning on Telegram)."""
+        day = a.at.astimezone(IST).date()
+        running = []
+        for r in self.alerts:
+            if r.kind != "setup" or r.iid != w.iid or not r.data or not r.data.get("side"):
+                continue
+            try:
+                at = datetime.fromisoformat(r.at)
+            except (TypeError, ValueError):
+                continue
+            sg = self.open_sugg.get(r.id)
+            if at.astimezone(IST).date() == day and at < a.at and sg is not None and not sg.get("challenged") \
+                    and not sg.get("trail_done"):
+                running.append((at, r, sg))
+        if not running:
+            return None
+        at0, old, sg = max(running, key=lambda x: x[0])
+        d = a.data
+        word = lambda side: "CE" if side == "long" else "PE"   # noqa: E731
+        head = (old.data.get("headline") or "").replace("BUY ", "").split(" (")[0] or word(old.data["side"])
+        label = f"{at0.astimezone(IST):%H:%M} {head}"
+        what = d.get("name") or d.get("setup") or "a new signal"
+        rid = hashlib.sha1(f"{a.key}|{a.at.isoformat()}".encode()).hexdigest()[:10]
+        if d["side"] == old.data["side"]:
+            text = (f"{self._name(w.iid)}: {what} at {d['entry']:,.0f}, the same direction as the {label} idea, which is "
+                    f"still running. No new card: one idea per index at a time.")
+            rec = AlertRec(rid, "linked", text, a.at.isoformat(), w.iid, {"for": old.id}, None)
+            self.alerts.appendleft(rec)
+            self.version += 1
+            return rec
+        sg["challenged"] = True
+        took = old.status == "took"
+        if not self.catching_up:
+            self._notice(old, a.at, "exit" if took else "info",
+                         ("⚠️ REVERSAL: CONSIDER EXITING" if took else "⚠️ REVERSAL against the " + label + " idea"),
+                         f"{self._name(w.iid)}: {what} at {d['entry']:,.0f}. The market is turning against the {label} "
+                         f"idea. {'Consider selling it now.' if took else 'If you are in it, consider exiting.'} "
+                         f"No {word(d['side'])} card yet: if the reversal holds, the next signal comes as a card.",
+                         loud=took, nid=f"{old.id}-rev-{a.at:%H%M}")
+        rec = AlertRec(rid, "linked", f"{self._name(w.iid)}: {what}: shown as a reversal warning on the {label} idea.",
+                       a.at.isoformat(), w.iid, {"for": old.id}, None)
+        self.alerts.appendleft(rec)
+        self.version += 1
+        return rec
 
     def _checks(self, w: Watcher, a: Alert, data: dict):
         """Every card checked against the rest of the picture (pravin_checks). Never stops a card."""
