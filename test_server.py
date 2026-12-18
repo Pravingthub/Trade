@@ -1037,8 +1037,46 @@ def test_one_idea_per_index_a_reversal_warns_the_running_idea_instead_of_a_new_c
                                 {**base, "side": "short", "entry": 25860.0, "stop": 25880.0, "target": 25800.0,
                                  "name": "Level reaction: broke below CPR top"}))
         assert pe2.kind == "setup"                                  # the reversal held: now a normal card
+        e.open_sugg[pe2.id] = {**pe2.data, "id": pe2.id, "challenged": True}   # then the PE itself is warned
+        pe3 = e._alert(w, Alert("pe3", "setup", "NIFTY: pe3", at + timedelta(minutes=25),
+                                {**base, "side": "short", "entry": 25850.0, "stop": 25870.0, "target": 25800.0,
+                                 "name": "Level reaction: broke below S1"}))
+        assert pe3.kind == "linked"                  # 18 Dec: no second PE on top of a failing PE
     finally:
         e.mode = mode0
+
+
+def test_every_follow_up_of_a_card_reaches_telegram(day):
+    """18 Dec audit: OPPOSITE SIGNAL: EXIT and a later STOP HIT shared one Telegram key; the stop was dropped."""
+    e, _ = day
+
+    class TG:
+        def __init__(self): self.keys = []
+        def notify(self, text, loud, key=None, **kw):
+            if key in self.keys:
+                return "duplicate"
+            self.keys.append(key)
+            return "sent"
+    tg0, e.tg = e.tg, TG()
+    try:
+        rec = next(r for r in e.alerts if r.kind == "setup")
+        at = datetime(2026, 12, 18, 11, 50, tzinfo=IST)
+        e._notice(rec, at, "exit", "🔁 OPPOSITE SIGNAL: EXIT", "x")
+        e._notice(rec, at + timedelta(minutes=30), "exit", "🛑 STOP HIT: EXIT NOW", "y")
+        e._notice(rec, at + timedelta(minutes=31), "exit", "🛑 STOP HIT: EXIT NOW", "y")   # a repeat stays one
+        assert len(e.tg.keys) == 2
+    finally:
+        e.tg = tg0
+
+
+def test_card_details_drop_the_futures_size_that_contradicts_the_option_size():
+    import re as _re
+    txt = ("LONG, stance x. Stop 1 · target 2. Underlying risk 39.90 points. Size: NO TRADE (one lot risks ₹2,594, "
+           "above the ₹1,000 budget). Option way: BUY")
+    out = _re.sub(r" ?Size: (NO TRADE \([^)]*\)|\d+ lot\(s\), ₹[\d,]+ risk)\.", "", txt)
+    assert "NO TRADE" not in out and "Option way" in out
+    import inspect
+    assert "Size: (NO TRADE" in inspect.getsource(PS.Engine._alert)
 
 
 def test_the_no_card_box_says_what_actually_makes_the_next_card(day):

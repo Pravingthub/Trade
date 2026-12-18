@@ -287,3 +287,20 @@ def test_every_message_carries_its_date(tmp_path):
     text = __import__("urllib.parse").parse.unquote_plus(fake.calls[0][1]["text"])
     assert text.startswith("🗓 Thu 17 Dec · 13:50\n🛑 STOP HIT")
     assert NT.from_env({"TELEGRAM_BOT_TOKEN": "x", "TELEGRAM_CHAT_ID": "1"}).stamp
+
+
+def test_desk_cards_keep_their_own_header_and_open_the_desk(tmp_path):
+    from datetime import datetime as dt
+
+    import pravin_live as L
+    from pravin_live import Alert
+    assert NT.setup_message("🟡 LEVEL REACTION · your call (untested)\nx", True).startswith("🟡 LEVEL REACTION")
+    n, fake = notifier(tmp_path)
+    a = Alert("k1", "setup", "🟡 LEVEL REACTION · your call (untested)\nx", dt(2026, 12, 21, 10, 0, tzinfo=IST), {"side": "long"})
+    assert L.route(n, a, True, desk_url="https://v.ts.net", sid="abc123") == "sent"
+    kb = json.loads(__import__("urllib.parse").parse.unquote_plus(fake.calls[0][1]["reply_markup"]))
+    assert kb["inline_keyboard"][0][0]["url"] == "https://v.ts.net/ideas#abc123"
+    assert "callback_data" not in kb["inline_keyboard"][0][0]          # nothing on the desk reads button taps
+    a2 = Alert("k2", "setup", "x", dt(2026, 12, 21, 10, 5, tzinfo=IST), {"side": "long"})
+    L.route(n, a2, True, desk_url="", sid="abc124")
+    assert "reply_markup" not in fake.calls[-1][1]                    # no URL known: no dead button

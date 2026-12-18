@@ -240,9 +240,15 @@ def insights_message(data: dict, run_at: datetime) -> str:
 
 
 def setup_message(alert_text: str, paper: bool) -> str:
-    if alert_text.startswith(("🟢 TRADE NOW", "🟡 UNPROVEN", "🟢 DEMO TRADE")):
+    if alert_text.startswith(("🟢 TRADE NOW", "🟡 UNPROVEN", "🟢 DEMO TRADE", "🟡 LEVEL REACTION")):
         return alert_text                       # already a full trade card
     return ("🟢 SETUP TRIGGERED" + (" · PAPER TRADE" if paper else "")) + "\n" + alert_text
+
+
+def desk_buttons(url: str, sid: str) -> list:
+    """Telegram buttons that open the desk's ideas page. The desk does not read Telegram button taps
+    (18 Dec audit: "I took it" on Telegram did nothing), so marking is done where it is recorded."""
+    return [{"text": "✅ I took it / ⏭ Skip: open the desk", "url": f"{url}/ideas#{sid}"}]
 
 
 def setup_buttons(alert_id: str) -> list:

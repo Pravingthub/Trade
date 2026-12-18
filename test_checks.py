@@ -55,3 +55,10 @@ def test_with_the_trend_is_marked_in_the_headline():
     assert v.trend is True and v.headline.endswith("✅ WITH THE TREND")
     v = CK.check(iid="NIFTY50", side="long", at=AT, entry=25870, stop=25850, target=25920, ind=UP)
     assert v.trend is False and "WITH THE TREND" not in v.headline
+
+
+def test_with_the_trend_only_when_ema_slope_agrees_too():
+    import pravin_checks as CK
+    v = CK.Verdict(trend=True, slope_with=False, passed=4, total=8)
+    assert "WITH THE TREND" not in v.headline and "EMA 9/21 still point the other way" in v.headline
+    assert "✅ WITH THE TREND" in CK.Verdict(trend=True, slope_with=True, passed=4, total=8).headline

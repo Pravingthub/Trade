@@ -635,17 +635,24 @@ def enrich_setup(alert: "Alert", iid: str, now: datetime, derivs: dict, of_bars:
     return alert
 
 
-def route(n, alert: Alert, paper: bool) -> str:
-    """Send one alert with the right loudness; setup alerts get the two buttons."""
+def route(n, alert: Alert, paper: bool, desk_url: str | None = None, sid: str | None = None) -> str:
+    """Send one alert with the right loudness. Setup alerts from the desk get a button that opens the
+    desk's ideas page (desk_url + sid); the old two callback buttons only for the standalone watcher."""
     import pravin_notify as NT
     if n is None:
         return "no telegram"
     if alert.kind == "setup":
-        aid = f"{alert.at:%Y%m%d%H%M}-{abs(hash(alert.key)) % 10**6}"
-        if alert.data:
-            NT.remember_alert(aid, alert.data)
+        if desk_url and sid:
+            buttons = NT.desk_buttons(desk_url, sid)
+        elif desk_url is None and sid is None:
+            aid = f"{alert.at:%Y%m%d%H%M}-{abs(hash(alert.key)) % 10**6}"
+            if alert.data:
+                NT.remember_alert(aid, alert.data)
+            buttons = NT.setup_buttons(aid)
+        else:
+            buttons = None                                   # the desk without a URL: no button that does nothing
         return n.notify(NT.setup_message(alert.text, paper), loud=True, key=alert.key + f"{alert.at:%Y%m%d}",
-                        buttons=NT.setup_buttons(aid))
+                        buttons=buttons)
     if alert.kind == "level":
         return n.notify("📍 " + alert.text, loud=False, key=alert.key + f"{alert.at:%Y%m%d}")
     if alert.kind == "driver":                   # one card per index and kind per hour, across restarts too

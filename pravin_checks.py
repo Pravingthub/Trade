@@ -43,6 +43,7 @@ class Verdict:
     warnings: list = field(default_factory=list)   # ⚠️ lines, shown in full
     reverse: Card | None = None                     # an earlier opposite card on the same index, still running
     trend: bool | None = None                       # with the EMA 21 trend (True), against it (False), unknown
+    slope_with: bool | None = None                  # EMA 9 vs 21 agrees with the card (None: unknown)
 
     @property
     def emoji(self) -> str:
@@ -54,7 +55,11 @@ class Verdict:
     @property
     def headline(self) -> str:
         word = {"🟢": "strong", "🟡": "mixed", "🔴": "weak", "⚪": "no checks"}[self.emoji]
-        trend = " · ✅ WITH THE TREND" if self.trend else ""
+        trend = ""
+        if self.trend and self.slope_with is False:      # 18 Dec: a PE "with the trend" while EMA 9 was above 21
+            trend = " · ↪️ closed past EMA 21, but EMA 9/21 still point the other way"
+        elif self.trend:
+            trend = " · ✅ WITH THE TREND"
         return f"{self.emoji} {self.passed} of {self.total} checks agree: {word}{trend}"
 
     def as_dict(self) -> dict:
@@ -96,6 +101,7 @@ def check(*, iid: str, side: str, at: datetime, entry: float, stop: float, targe
     if close is not None and e21 is not None:
         up = close > e21
         v.trend = up == (d == 1)
+        v.slope_with = None if e9 is None else (e9 > e21) == (d == 1)
         slope = "" if e9 is None else (", EMA 9 above 21" if e9 > e21 else ", EMA 9 below 21")
         add(up == (d == 1), f"with the trend (price {'above' if up else 'below'} EMA 21{slope})",
             f"AGAINST THE TREND: a {word} with price {'above' if up else 'below'} EMA 21{slope}")

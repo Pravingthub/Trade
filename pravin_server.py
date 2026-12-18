@@ -895,7 +895,8 @@ class Engine:
             sym = plan.get("symbol") or (rec.data or {}).get("headline", "")[:40]
             exp = plan.get("expiry", "")
             title = f"{headline}: {sym}" + (f" ({exp})" if exp else "")
-            nid, iid, for_id = nid or f"{rec.id}-{style}", rec.iid, rec.id
+            hid = hashlib.sha1(headline.encode()).hexdigest()[:6]   # STOP HIT after OPPOSITE SIGNAL: both must arrive
+            nid, iid, for_id = nid or f"{rec.id}-{style}-{hid}", rec.iid, rec.id
         else:
             title, iid, for_id = headline, "", None
             nid = nid or f"day-{style}-{ts:%Y%m%d%H%M}"
@@ -1114,7 +1115,8 @@ class Engine:
                            else "🟡 LEVEL REACTION · your call (untested)" if data.get("reaction")
                            else "🟡 UNPROVEN · PAPER TRADE (not tested, your call)")
                     import pravin_trades as TR
-                    a.text = TR.trade_text(tag, plan, data, details=a.text, valid_min=self.ACT_FOR_MIN)
+                    details = re.sub(r" ?Size: (NO TRADE \([^)]*\)|\d+ lot\(s\), ₹[\d,]+ risk)\.", "", a.text)
+                    a.text = TR.trade_text(tag, plan, data, details=details, valid_min=self.ACT_FOR_MIN)
                 except Exception as e:
                     PB.note("option plan failed", e)
             elif data and self.catching_up and self.mode == "live":
@@ -1150,10 +1152,7 @@ class Engine:
         if self.tg is not None:
             try:
                 import pravin_live as L
-                import pravin_notify as NT
-                if a.kind == "setup" and a.data:
-                    NT.remember_alert(aid, a.data)
-                L.route(self.tg, a, self.paper)
+                L.route(self.tg, a, self.paper, desk_url=getattr(self, "desk_url", "") or "", sid=aid)
             except Exception as e:                     # Telegram problems never stop the desk
                 PB.note("telegram failed", e)
         return rec
@@ -1241,8 +1240,9 @@ class Engine:
             except (TypeError, ValueError):
                 continue
             sg = self.open_sugg.get(r.id)
-            if at.astimezone(IST).date() == day and at < a.at and sg is not None and not sg.get("challenged") \
-                    and not sg.get("trail_done"):
+            same = r.data["side"] == (a.data or {}).get("side")
+            if at.astimezone(IST).date() == day and at < a.at and sg is not None and not sg.get("trail_done") \
+                    and (same or not sg.get("challenged")):          # 18 Dec: a 2nd PE while the 11:50 PE was failing
                 running.append((at, r, sg))
         if not running:
             return None
@@ -1583,6 +1583,7 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
     e.kite = kite
     from pravin_kite import load_env
     e.kite_key = load_env().get("KITE_API_KEY") or None
+    e.desk_url = (load_env().get("VRIDDHI_URL") or "").rstrip("/")
     e._nfo = {"day": today, "rows": [r for r in nfo if r.get("name") in ("NIFTY", "BANKNIFTY")
                                      and r.get("instrument_type") in ("CE", "PE")]}
     return e, routes

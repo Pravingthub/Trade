@@ -119,13 +119,15 @@ function render() {
       you = '<span class="muted">not marked</span>';
       b = `<button class="go" onclick="took('${x.id}')">I took it</button> <button onclick="skip('${x.id}')">Skip</button> <button onclick="exited('${x.id}')">🏁 I exited</button>`;
     }
-    return `<tr><td class="num">${tm(x.created_at)}</td><td>${esc(x.instrument)}${x.replayed ? '<span class="rp">replayed</span>' : ""}<div class="muted">${esc(x.setup_name || x.setup)}</div></td>
+    const hit = location.hash === "#" + x.id ? ' style="outline:2px solid #e3b341"' : "";
+    return `<tr id="i-${esc(x.id)}"${hit}><td class="num">${tm(x.created_at)}</td><td>${esc(x.instrument)}${x.replayed ? '<span class="rp">replayed</span>' : ""}<div class="muted">${esc(x.setup_name || x.setup)}</div></td>
       <td>${trade}</td><td>${m}</td><td>${you}</td><td>${b}</td></tr>`;
   }).join("") : `<tr><td colspan="6" class="muted">No ideas on this day.</td></tr>`;
 }
 async function load() {
   const d = $("day").value;
-  try { const j = await (await fetch("/api/ideas" + (d ? "?day=" + d : ""), { cache: "no-store" })).json(); ALL = j.ideas || []; if (!d) $("day").value = j.day; render(); }
+  try { const j = await (await fetch("/api/ideas" + (d ? "?day=" + d : ""), { cache: "no-store" })).json(); ALL = j.ideas || []; if (!d) $("day").value = j.day; render();
+    if (!window._jumped && location.hash) { window._jumped = true; const r = document.getElementById("i-" + location.hash.slice(1)); if (r) r.scrollIntoView({ block: "center" }); } }
   catch (e) { $("sum").innerHTML = '<div class="bear">Could not load the ideas. Retrying…</div>'; }
 }
 load(); setInterval(load, 10000);
