@@ -46,6 +46,7 @@ class Notifier:
     sleep: object = time.sleep
     clock: object = ist_now
     log: list = field(default_factory=list)            # what was sent, for tests and the day review
+    stamp: bool = False                                 # put the day and time on top of every message
 
     # ---------------------------------------------------------------- transport
     def call(self, method: str, params: dict) -> dict:
@@ -106,6 +107,8 @@ class Notifier:
                 return "duplicate"
         size = 3900 if not html else 4000
         chunks = [text[i:i + size] for i in range(0, len(text), size)] or [""]
+        if self.stamp:                                      # so a message read later can't pass for today's
+            chunks[0] = f"🗓 {now:%a %d %b · %H:%M}\n" + chunks[0]
         for n, ch in enumerate(chunks):
             p = {"chat_id": self.chat_id, "text": ch, "disable_web_page_preview": "true",
                  "disable_notification": "false" if loud else "true"}
@@ -173,7 +176,7 @@ def from_env(env: dict | None = None) -> Notifier | None:
         from pravin_kite import load_env
         env = {**load_env(), **{k: v for k, v in os.environ.items() if k.startswith("TELEGRAM_")}}
     if env.get("TELEGRAM_BOT_TOKEN") and env.get("TELEGRAM_CHAT_ID"):
-        return Notifier(env["TELEGRAM_BOT_TOKEN"], str(env["TELEGRAM_CHAT_ID"]))
+        return Notifier(env["TELEGRAM_BOT_TOKEN"], str(env["TELEGRAM_CHAT_ID"]), stamp=True)
     return None
 
 

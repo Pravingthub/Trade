@@ -37,7 +37,7 @@ import pravin_backtest as B
 import pravin_drivers as DR
 import pravin_problems as PB
 import pravin_ticks as T
-from pravin_live import Alert, Watcher, enrich_setup
+from pravin_live import REACT_UNTIL, Alert, Watcher, enrich_setup
 from pravin_quant import IST, DailyGuard, RiskPolicy
 
 ROOT = Path(__file__).resolve().parent
@@ -359,6 +359,25 @@ def stance_weakening(w) -> str:
     return ""
 
 
+def next_levels(w, px: float | None, n: int = 3) -> list[dict]:
+    """The nearest levels beyond the classic ladder (S3 / R3, Camarilla, weekly / monthly CPR and highs / lows,
+    virgin CPRs, round numbers): n above and n below price, so a trending market always shows its next support
+    and resistance. (16 Dec: NIFTY fell through S2 and the panel showed nothing below it.)"""
+    if px is None:
+        return []
+    try:
+        more = dict(w.more_levels())
+    except Exception:
+        return []
+    classic = [float(v) for v in w.levels.values() if v]
+    near = px * 0.0002
+    pts = [(float(v), k) for k, v in more.items() if v and k not in w.levels
+           and all(abs(float(v) - c) > near for c in classic)]
+    above = sorted(p for p in pts if p[0] > px)[:n]
+    below = sorted((p for p in pts if p[0] < px), reverse=True)[:n]
+    return [{"name": k, "price": v, "dist": v - px} for v, k in above + below]
+
+
 def market_now(w) -> str:
     """One plain line: what the index has actually done since the open, whatever the stance says."""
     try:
@@ -433,6 +452,8 @@ class Engine:
     caught_up: dict = field(default_factory=dict)      # iid -> number of earlier candles replayed
 
     def price(self, iid: str, ts: datetime, px: float) -> list[AlertRec]:
+        if getattr(self, "feed_stopped", False):             # a stopped (old) feed never makes cards
+            return []
         with self.lock:
             wall = datetime.now(IST)
             if self.mode == "live" and not self.catching_up and time(9, 15) <= wall.time() <= time(15, 30):
@@ -515,7 +536,8 @@ class Engine:
             lines = [x for x in lines if x.startswith("📅")]
         if why:
             return {"type": "none", "headline": "⏸ PAUSED · no new trades", "lines": [why] + lines, "why": detail}
-        return {"type": "none", "headline": "NO TRADE · here's why" if detail else "NO TRADE · wait",
+        return {"type": "none", "headline": "NO NEW CARD RIGHT NOW · here's what the desk is watching" if detail
+                else "NO NEW CARD RIGHT NOW · wait",
                 "lines": lines, "why": detail, "now_short": self._now_short(now) if detail else ""}
 
     def _now_short(self, now: datetime) -> str:
@@ -557,9 +579,52 @@ class Engine:
             try:
                 px = (self.prices.get(iid) or {}).get("price")
                 note = self._expiry_note(now.astimezone(IST).date()) if iid == "NIFTY50" else ""
-                out.append(why_no_trade(w, px, now, note))
+                b = why_no_trade(w, px, now, note)
+                b.update(self._watching(w, iid, px, now))
+                out.append(b)
             except Exception as e:                                    # an explanation must never break the desk
                 print("why_no_trade failed:", e)
+        return out
+
+    def _watching(self, w: Watcher, iid: str, px: float | None, now: datetime) -> dict:
+        """What actually makes the next card on this index (15 Dec: 'both are below CPR, why no trade?').
+        A card comes from an event (a candle breaking, rejecting or bouncing at a level), not from where price
+        sits; and while an idea is running, the next one waits (one idea per index)."""
+        out = {"market_now": market_now(w)}
+        day = now.astimezone(IST).date()
+        run = None
+        for r in self.alerts:
+            if r.kind == "setup" and r.iid == iid and r.data and r.data.get("side") and r.id in self.open_sugg:
+                try:
+                    at = datetime.fromisoformat(r.at)
+                except (TypeError, ValueError):
+                    continue
+                sg = self.open_sugg[r.id]
+                if at.astimezone(IST).date() == day and not sg.get("challenged") and not sg.get("trail_done"):
+                    run = (at, r)
+                    break                                  # newest first
+        ema = self._ema_now(iid)
+        if run is not None:
+            at, r = run
+            d = r.data
+            word = "CE" if d["side"] == "long" else "PE"
+            out["running"] = (f"{word} idea from {at.astimezone(IST):%H:%M} ({d.get('name') or d.get('setup')}) is still running: "
+                              f"stop {d['stop']:,.0f}, trail exit on a 5-min close {'below' if word == 'CE' else 'above'} EMA 21"
+                              + (f" ({ema:,.0f})" if ema else "") + ". The next card on this index waits for it.")
+            return out
+        if px is None or now.astimezone(IST).time() > REACT_UNTIL:
+            return out
+        mem = getattr(w, "_react_mem", {})
+        lv = {k: v for k, v in w.reaction_levels().items() if k not in mem and v}
+        below = max(((v, k) for k, v in lv.items() if v < px), default=None)
+        above = min(((v, k) for k, v in lv.items() if v > px), default=None)
+        parts = []
+        if below:
+            parts.append(f"a 5-min close below {below[1]} {below[0]:,.0f} (PE)")
+        if above:
+            parts.append(f"a close above {above[1]} {above[0]:,.0f} (CE)")
+        if parts:
+            out["next"] = "Next card: " + " or ".join(parts) + ", or a bounce or rejection at one of them."
         return out
 
     NOTICE_FOR_S = 180                                 # a "don't take it" / "exit now" card stays up this long
@@ -1253,6 +1318,8 @@ class Engine:
         c = w.ctx.cpr
         lines = [{"name": k, "price": float(v)} for k, v in w.levels.items()]
         lines.append({"name": "Pivot", "price": float(c.pivot)})
+        px_ = (self.prices.get(iid) or {}).get("price")
+        lines += [{"name": x["name"], "price": x["price"], "more": True} for x in next_levels(w, px_)]
         ch = ((derivs.get("indices") or {}).get(iid) or {}).get("chain") or {}
         walls = {}
         if ch.get("available"):
@@ -1305,7 +1372,7 @@ class Engine:
                              "stance_cap": self._cap_note(w), "stance_weak": stance_weakening(w),
                              "market_now": market_now(w),
                              "stance_history": [{"at": h.at, "new": h.new, "reason": h.reason} for h in w.stance.history][-8:],
-                             "levels": lv, "stale": w.stale, "derivs": M.summary_lines(derivs, iid),
+                             "levels": lv, "more_levels": next_levels(w, px), "stale": w.stale, "derivs": M.summary_lines(derivs, iid),
                              "orderflow": self._of_bars(iid)[-8:], "drivers": self._drv_view(iid),
                              "chart": self._chart(iid, derivs)})
             age = (datetime.now(IST) - self.last_real_tick).total_seconds() if self.last_real_tick else None
@@ -1533,6 +1600,28 @@ def todays_bars(kite, routes: dict, now: datetime) -> dict[str, pd.DataFrame]:
     return out
 
 
+def feed_stale(feed_day, now: datetime) -> bool:
+    """A feed belongs to the day it started, and stops at 15:31. On 18 Dec Thursday's feed stayed connected
+    overnight and kept sending cards on Thursday's levels with no login: this is the guard against that."""
+    return now.date() != feed_day or now.time() >= time(15, 31)
+
+
+def stop_live_feed(e) -> None:
+    """Close the engine's Zerodha connection for good (no reconnect) and silence it."""
+    if e is None:
+        return
+    e.feed_stopped = True
+    kt = getattr(e, "ticker", None)
+    if kt is None:
+        return
+    e.ticker = None
+    for step in ("stop_retry", "close"):
+        try:
+            getattr(kt, step)()
+        except Exception as ex:
+            PB.note(f"ticker {step} failed", ex)
+
+
 def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) -> None:
     import logging
 
@@ -1541,6 +1630,8 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
 
     import pravin_market as M
     kt = KiteTicker(api_key, access_token)
+    feed_day = datetime.now(IST).date()
+    e.ticker = kt
     depth = None
     try:                                                   # full-depth recording for a later order-flow test
         import pravin_depth as DR
@@ -1560,6 +1651,9 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
 
     def _on_ticks(ticks):
         now = datetime.now(IST)
+        if feed_stale(feed_day, now):                      # yesterday's feed must never trade today
+            stop_live_feed(e)
+            return
         if depth is not None:
             try:
                 depth.add(ticks)
@@ -2319,6 +2413,7 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                                     cwd=ROOT)
         if live and not market and holder["engine"] is not None and holder["engine"].mode == "live" \
                 and now.time() >= time(15, 31):
+            stop_live_feed(holder["engine"])           # the old feed must not keep running into tomorrow
             holder["engine"] = None
         await asyncio.sleep(5 if sd_active else 20)    # every 5 seconds while the paper straddle is open
 

@@ -278,3 +278,12 @@ def test_driver_direction_flip_is_sent_within_the_hour(tmp_path):
     assert L.route(n, Alert("driver-BANKNIFTY-narrow-1247", "driver", down, now[0]), False) == "sent"
     now[0] += timedelta(minutes=25)
     assert L.route(n, Alert("driver-BANKNIFTY-narrow-1312", "driver", up, now[0]), False) == "sent"
+
+
+def test_every_message_carries_its_date(tmp_path):
+    n, fake = notifier(tmp_path, when=datetime(2026, 12, 17, 13, 50, tzinfo=IST))
+    n.stamp = True
+    n.notify("🛑 STOP HIT", loud=True, key="s")
+    text = __import__("urllib.parse").parse.unquote_plus(fake.calls[0][1]["text"])
+    assert text.startswith("🗓 Thu 17 Dec · 13:50\n🛑 STOP HIT")
+    assert NT.from_env({"TELEGRAM_BOT_TOKEN": "x", "TELEGRAM_CHAT_ID": "1"}).stamp

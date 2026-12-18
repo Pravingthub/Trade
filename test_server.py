@@ -308,7 +308,7 @@ def test_desk_pages_are_never_cached_by_the_phone():
 
 def test_what_do_i_do_now_answer():
     e, ticks = PS.replay_engine()
-    assert e.state()["action"]["type"] == "none" and "NO TRADE" in e.state()["action"]["headline"]
+    assert e.state()["action"]["type"] == "none" and "NO NEW CARD" in e.state()["action"]["headline"]
     found = None
     for ts, iid, px, _extra in ticks:
         if iid in e.watchers:
@@ -699,7 +699,7 @@ def test_no_trade_card_carries_the_explanation(day):
         e.prices["NIFTY50"] = {"open": 25726.9, "price": 25740.0}
         e._exp_note = {date(2026, 12, 7): "next: Tue 08 Dec"}
         a = e._action(datetime(2026, 12, 7, 14, 40, tzinfo=IST), [])
-        assert a["type"] == "none" and a["headline"] == "NO TRADE · here's why"
+        assert a["type"] == "none" and a["headline"] == "NO NEW CARD RIGHT NOW · here's what the desk is watching"
         assert any(b["title"] == "NIFTY" and "1.1 pts short" in " ".join(b["rules"]) for b in a["why"])
     finally:
         w.builder.done, w.ctx = saved
@@ -1037,3 +1037,62 @@ def test_one_idea_per_index_a_reversal_warns_the_running_idea_instead_of_a_new_c
         assert pe2.kind == "setup"                                  # the reversal held: now a normal card
     finally:
         e.mode = mode0
+
+
+def test_the_no_card_box_says_what_actually_makes_the_next_card(day):
+    """15 Dec: 'both are below CPR, why no trade?' The box talked about the old CPR rules only."""
+    e, _ = day
+    e.open_sugg.clear()
+    w = e.watchers["NIFTY50"]
+    now = datetime(2026, 12, 15, 10, 30, tzinfo=IST)
+    px = float(w.builder.frame()["close"].iloc[-1]) if len(w.builder.frame()) else 25800.0
+    out = e._watching(w, "NIFTY50", px, now)
+    assert out["next"].startswith("Next card: a ") and ("(PE)" in out["next"] or "(CE)" in out["next"])
+    at = now - timedelta(minutes=20)
+    mode0, e.mode = e.mode, "live"
+    rec = e._alert(w, Alert("run-pe", "setup", "NIFTY: pe", at, {"instrument": "NIFTY50", "side": "short", "entry": px,
+                                                                 "stop": px + 20, "target": px - 40, "qty": 65, "reaction": True,
+                                                                 "name": "Level reaction: broke below CPR bottom"}))
+    e.open_sugg[rec.id] = {**rec.data, "id": rec.id}
+    out = e._watching(w, "NIFTY50", px, now)
+    assert out["running"].startswith("PE idea from 10:10 (Level reaction: broke below CPR bottom) is still running")
+    assert "next" not in out
+    e.open_sugg.clear()
+    e.mode = mode0
+
+
+def test_the_levels_panel_shows_the_next_support_and_resistance_beyond_s2_r2(day):
+    """16 Dec: NIFTY fell through S2 and the panel showed nothing below it."""
+    e, _ = day
+    w = e.watchers["NIFTY50"]
+    vals = sorted(v for k, v in w.more_levels().items() if k not in w.levels)
+    px = vals[len(vals) // 2] + 0.5
+    got = PS.next_levels(w, px)
+    above, below = [x for x in got if x["price"] > px], [x for x in got if x["price"] < px]
+    assert 1 <= len(above) <= 3 and 1 <= len(below) <= 3
+    assert below[0]["price"] == max(v for v in vals if v < px)                # the nearest support first
+    assert all(x["name"] not in w.levels for x in got)
+    assert "more_levels" in e.state()["instruments"][0]
+
+
+def test_old_feed_is_stale_next_day_and_after_close():
+    d = date(2026, 12, 17)
+    assert not PS.feed_stale(d, datetime(2026, 12, 17, 13, 20, tzinfo=IST))
+    assert PS.feed_stale(d, datetime(2026, 12, 17, 15, 31, tzinfo=IST))
+    assert PS.feed_stale(d, datetime(2026, 12, 18, 9, 30, tzinfo=IST))   # 18 Dec: Thursday's feed sent cards
+
+
+def test_stop_live_feed_closes_ticker_and_silences_engine():
+    class KT:
+        def __init__(self): self.calls = []
+        def stop_retry(self): self.calls.append("stop_retry")
+        def close(self): self.calls.append("close")
+
+    class E:
+        pass
+    e, kt = E(), KT()
+    e.ticker = kt
+    PS.stop_live_feed(e)
+    assert kt.calls == ["stop_retry", "close"] and e.feed_stopped and e.ticker is None
+    PS.stop_live_feed(e)                    # twice is harmless
+    PS.stop_live_feed(None)
