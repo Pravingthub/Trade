@@ -1480,30 +1480,36 @@ async def run_replay(e: Engine, ticks: list, tick_seconds: float = 30.0, loop_fo
         ticks = ticks2
 
 
-def refresh_recent(kite, store, tokens: dict, today, days: int = 10, sleep=None) -> None:
+def refresh_recent(kite, store, tokens: dict, today, days: int = 10, sleep=None) -> dict:
     """Before the desk starts: download the last ~10 days of daily and 5-minute candles, so a missed
     day (no login, so no end-of-day download) can never leave the levels built on an older day."""
     from pravin_kite import fetch_history
     kw = {"log": lambda *_: None}
     if sleep is not None:
         kw["sleep"] = sleep
+    last = {}
     for iid, tok in tokens.items():
         for iv in ("day", "5minute"):
             df = fetch_history(kite, tok, today - timedelta(days=days), today - timedelta(days=1), iv, **kw)
             if not df.empty:
                 store.save(iid, iv, df)
+                if iv == "day":
+                    last[iid] = max(x.date() for x in df.index.tz_convert(IST))
+    return last
 
 
-def levels_problem(store, iids, today, previous_session) -> str:
+def levels_problem(store, iids, today, previous_session, kite_last: dict | None = None) -> str:
     """'' when every index has the previous session's daily candle; otherwise what is missing.
-    The desk refuses to start on old levels (18 Dec: Thursday's levels were used on Friday)."""
-    out = []
+    The desk refuses to start on old levels (18 Dec: Thursday's levels were used on Friday).
+    kite_last: the newest daily candle Zerodha itself has. When the stored data matches it, the data is
+    as fresh as it can be (an exchange holiday the holiday file doesn't know yet is not an error)."""
+    out, kite_last = [], kite_last or {}
     for iid in iids:
         d = store.load(iid, "day")
         days = sorted({x.date() for x in d.index.tz_convert(IST)} if not d.empty else set())
         before = [x for x in days if x < today]
         last = before[-1] if before else None
-        if last != previous_session:
+        if last != previous_session and not (last is not None and kite_last.get(iid) == last):
             out.append(f"{iid}: last daily candle {last}, needed {previous_session}")
     return "; ".join(out)
 
@@ -1522,11 +1528,12 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
     tokens = resolve_tokens(kite, DEFAULT_INSTRUMENTS)
     from pravin_schedule import trading_calendar
     prev_session = trading_calendar().previous_session(today)
+    kite_last = {}
     try:
-        refresh_recent(kite, store, tokens, today)
+        kite_last = refresh_recent(kite, store, tokens, today)
     except Exception as ex:                        # checked just below: a failed download can't slip through
         PB.note("recent candles download failed", ex)
-    problem = levels_problem(store, tokens, today, prev_session)
+    problem = levels_problem(store, tokens, today, prev_session, kite_last)
     if problem:
         raise RuntimeError(f"levels data is not up to date, so no cards today until it is ({problem})")
     watchers, routes = {}, {}
@@ -1635,6 +1642,23 @@ def todays_bars(kite, routes: dict, now: datetime) -> dict[str, pd.DataFrame]:
         if len(df):
             out[iid] = df
     return out
+
+
+def holiday_gap(today, path=None, ahead_days: int = 21) -> str:
+    """The exchange calendar comes from nse_holidays.csv. Warn when it doesn't reach 3 weeks ahead:
+    an unknown holiday makes the desk expect a session that never happens (expiries, levels, scorecard)."""
+    from pravin_kite import HOLIDAY_FILE
+    try:
+        rows = [ln.split(",")[0] for ln in (path or HOLIDAY_FILE).read_text().splitlines()
+                if ln[:2] == "20" and ln[4:5] == "-" and ",NSE/" in ln]       # only a year NSE has published counts
+        last_year = max(int(r[:4]) for r in rows)
+    except (OSError, ValueError):
+        return "🗓 The NSE holiday list (nse_holidays.csv) can't be read: ask Claude to fix it."
+    need = (today + timedelta(days=ahead_days)).year
+    if last_year >= need:
+        return ""
+    return (f"🗓 The desk's NSE holiday list stops at {last_year}. Ask Claude to add NSE's {need} trading-holiday "
+            f"circular (usually out in late December), or expiries and levels around those holidays will be wrong.")
 
 
 def feed_stale(feed_day, now: datetime) -> bool:
@@ -1768,6 +1792,9 @@ def start_live_feed(e: Engine, routes: dict, api_key: str, access_token: str) ->
 
 
 # ==================================================================== scheduler (exact IST minutes)
+JOB_GRACE_MIN = 10                                     # a job still runs if the desk reaches it up to 10 minutes late
+
+
 def due_jobs(now: datetime, done: set, is_session) -> list[str]:
     from pravin_schedule import JOBS
     out = []
@@ -1776,7 +1803,8 @@ def due_jobs(now: datetime, done: set, is_session) -> list[str]:
             key = (job, now.date().isoformat(), h, m)
             weekly_ok = job == "weekly" and now.weekday() == 5
             day_ok = weekly_ok or (job != "weekly" and is_session(now.date()))
-            if day_ok and (now.hour, now.minute) == (h, m) and key not in done:
+            late = (now.hour * 60 + now.minute) - (h * 60 + m)
+            if day_ok and 0 <= late < JOB_GRACE_MIN and key not in done:     # a slow job or a restart can't skip one
                 done.add(key)
                 out.append(job)
     return out
@@ -2361,6 +2389,11 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
         now = datetime.now(IST)
         if live and load_token() and S.load().get("state") == "not_started":
             S.start_background(_setup_notifier())         # logged in but never set up (e.g. a restart)
+        if f"holidays-{now.date()}" not in done:
+            done.add(f"holidays-{now.date()}")
+            gap = holiday_gap(now.date())
+            if gap and tg:
+                tg.notify(gap, loud=False, key=f"holidays-{now.date():%Y%m}")
         for job in due_jobs(now, done, cal.is_session):
             if job == "login":
                 if live and load_token() is None and tg:

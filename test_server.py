@@ -149,8 +149,10 @@ def test_scheduler_runs_each_job_once_at_its_minute():
     from pravin_schedule import trading_calendar
     cal, done = trading_calendar(), set()
     at = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=IST)
-    assert PS.due_jobs(at(2, 9, 9), done, cal.is_session) == ["preopen"]
+    assert PS.due_jobs(at(2, 9, 9), done, cal.is_session) == ["news", "preopen"]   # 09:00 news caught up
     assert PS.due_jobs(at(2, 9, 9), done, cal.is_session) == []            # not twice
+    assert PS.due_jobs(at(2, 9, 11), done, cal.is_session) == ["live"]     # 09:10, a minute late: still runs
+    assert PS.due_jobs(at(2, 9, 29), done, cal.is_session) == []           # 10 minutes is the limit
     assert PS.due_jobs(at(5, 10, 0), done, cal.is_session) == ["weekly"]   # Saturday
     assert PS.due_jobs(at(6, 8, 50), done, cal.is_session) == []           # Sunday: nothing
     assert "brief" in PS.due_jobs(at(2, 8, 50), done, cal.is_session)
@@ -1126,3 +1128,26 @@ def test_refresh_recent_downloads_the_missed_day(tmp_path):
     PS.refresh_recent(Kite(), st, {"NIFTY50": 256265}, date(2026, 12, 21), sleep=lambda s: None)
     assert {iv for _, iv, _ in asked} == {"day", "5minute"}
     assert PS.levels_problem(st, ["NIFTY50"], date(2026, 12, 21), date(2026, 12, 18)) == ""
+
+
+def test_a_holiday_the_file_does_not_know_does_not_block_the_desk(tmp_path):
+    import pravin_kite as K
+    st = K.LocalStore(tmp_path)
+    idx = pd.DatetimeIndex(["2027-01-22", "2027-01-25"]).tz_localize(IST)
+    st.save("NIFTY50", "day", pd.DataFrame({"open": [1.0, 2.0], "high": [3.0, 4.0], "low": [0.5, 1.5],
+                                            "close": [2.0, 3.0], "volume": [0, 0]}, index=idx))
+    # 27 Jan 2027: a calendar without Republic Day expects a 26 Jan candle; Zerodha's newest is 25 Jan
+    assert PS.levels_problem(st, ["NIFTY50"], date(2027, 1, 27), date(2027, 1, 26))
+    assert PS.levels_problem(st, ["NIFTY50"], date(2027, 1, 27), date(2027, 1, 26), {"NIFTY50": date(2027, 1, 25)}) == ""
+
+
+def test_holiday_list_must_reach_three_weeks_ahead(tmp_path):
+    f = tmp_path / "h.csv"
+    f.write_text("date,type,name,source\n2026-12-25,holiday,Christmas,NSE/CMTR/1\n")
+    assert PS.holiday_gap(date(2026, 12, 1), f) == ""
+    assert "2027" in PS.holiday_gap(date(2026, 12, 19), f)
+    f.write_text("date,type,name,source\n2026-12-25,holiday,Christmas,NSE/CMTR/1\n"
+                 "2027-01-26,holiday,Republic Day,pending NSE circular\n")
+    assert "2027" in PS.holiday_gap(date(2026, 12, 19), f)          # a placeholder doesn't silence the warning
+    f.write_text("date,type,name,source\n2027-01-26,holiday,Republic Day,NSE/CMTR/2\n")
+    assert PS.holiday_gap(date(2026, 12, 19), f) == ""
