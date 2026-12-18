@@ -89,3 +89,11 @@ def test_vix_is_kept_with_the_position(tmp_path):
     st = {"open": None, "closed": [], "skipped": []}
     SD.step(Kite(), at(9, 20), Cal(), [], st)
     assert "vix" in st["open"]
+
+
+def test_a_straddle_left_open_by_a_closed_desk_is_settled_not_reused():
+    st = {"open": {"day": "2026-12-08", "legs": []}, "closed": [], "skipped": []}
+    later = datetime(2026, 12, 9, 10, 0, tzinfo=IST)                   # not an expiry: step only settles
+    assert not SD.active(Cal(), later, st)
+    SD.step(None, datetime(2026, 12, 15, 9, 0, tzinfo=IST), Cal(), [], st)
+    assert st["open"] is None and st["skipped"][-1]["day"] == "2026-12-08"

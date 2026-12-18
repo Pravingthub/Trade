@@ -208,6 +208,10 @@ def step(kite, now: datetime, cal, events: list[dict], st: dict, con=None) -> li
         return []
     t = now.time()
     msgs = []
+    old = st.get("open")
+    if old and old.get("day") != now.date().isoformat():     # the desk was off at that day's 15:15
+        st.setdefault("skipped", []).append({"day": old["day"], "why": "not closed: the desk was off at 15:15"})
+        st["open"] = None
     if OPEN_FROM <= t < OPEN_UNTIL:
         msgs += open_position(kite, now, st, events, con)
     if st.get("open") and t >= OPEN_FROM:
@@ -219,7 +223,8 @@ def active(cal, now: datetime, st: dict) -> bool:
     """True when the desk should check often: an expiry day between 09:20 and the close of the straddle."""
     if not cal.is_session(now.date()) or not (OPEN_FROM <= now.time() <= time(15, 16)):
         return False
-    return bool(st.get("open")) or (now.time() < OPEN_UNTIL and is_expiry(cal, now.date()))
+    today_open = bool(st.get("open")) and st["open"].get("day") == now.date().isoformat()
+    return today_open or (now.time() < OPEN_UNTIL and is_expiry(cal, now.date()))
 
 
 def status_text(st: dict) -> str:

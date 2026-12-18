@@ -1480,6 +1480,34 @@ async def run_replay(e: Engine, ticks: list, tick_seconds: float = 30.0, loop_fo
         ticks = ticks2
 
 
+def refresh_recent(kite, store, tokens: dict, today, days: int = 10, sleep=None) -> None:
+    """Before the desk starts: download the last ~10 days of daily and 5-minute candles, so a missed
+    day (no login, so no end-of-day download) can never leave the levels built on an older day."""
+    from pravin_kite import fetch_history
+    kw = {"log": lambda *_: None}
+    if sleep is not None:
+        kw["sleep"] = sleep
+    for iid, tok in tokens.items():
+        for iv in ("day", "5minute"):
+            df = fetch_history(kite, tok, today - timedelta(days=days), today - timedelta(days=1), iv, **kw)
+            if not df.empty:
+                store.save(iid, iv, df)
+
+
+def levels_problem(store, iids, today, previous_session) -> str:
+    """'' when every index has the previous session's daily candle; otherwise what is missing.
+    The desk refuses to start on old levels (18 Dec: Thursday's levels were used on Friday)."""
+    out = []
+    for iid in iids:
+        d = store.load(iid, "day")
+        days = sorted({x.date() for x in d.index.tz_convert(IST)} if not d.empty else set())
+        before = [x for x in days if x < today]
+        last = before[-1] if before else None
+        if last != previous_session:
+            out.append(f"{iid}: last daily candle {last}, needed {previous_session}")
+    return "; ".join(out)
+
+
 def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
     """Engine on today's Kite data; returns (engine, token -> (kind, id))."""
     import pravin_journal as J
@@ -1492,11 +1520,20 @@ def live_engine(tg=None, paper: bool = True) -> tuple[Engine, dict]:
     con = J.connect()
     guard = DailyGuard(policy)
     tokens = resolve_tokens(kite, DEFAULT_INSTRUMENTS)
+    from pravin_schedule import trading_calendar
+    prev_session = trading_calendar().previous_session(today)
+    try:
+        refresh_recent(kite, store, tokens, today)
+    except Exception as ex:                        # checked just below: a failed download can't slip through
+        PB.note("recent candles download failed", ex)
+    problem = levels_problem(store, tokens, today, prev_session)
+    if problem:
+        raise RuntimeError(f"levels data is not up to date, so no cards today until it is ({problem})")
     watchers, routes = {}, {}
     for iid, tok in tokens.items():
         try:                                       # CPR from NSE's official (closing-auction) close, not the last trade
             from pravin_kite import official_close_fix
-            fixed = official_close_fix(kite, store, iid, DEFAULT_INSTRUMENTS[iid], today)
+            fixed = official_close_fix(kite, store, iid, DEFAULT_INSTRUMENTS[iid], today, prev_session)
             if fixed:
                 print("official close:", fixed)
                 if tg is not None:
@@ -2313,6 +2350,7 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
     from pravin_kite import load_env, load_token
     from pravin_schedule import trading_calendar
     cal, done, tg = trading_calendar(), set(), NT.from_env()
+    retry_at: dict = {}
     url = load_env().get("VRIDDHI_URL", "").rstrip("/")
     last_news = None
     import pravin_health as H  # tells you when something quietly stops working
@@ -2348,7 +2386,9 @@ async def live_supervisor(holder: dict, provider: str = "kite", live: bool = Tru
                 holder["engine"] = await asyncio.to_thread(last_session_engine)
             except Exception as ex:
                 print("last-session view failed:", ex)
-        if market and (cur is None or cur.mode == "review") and load_token() and live_ready(S):
+        if market and (cur is None or cur.mode == "review") and load_token() and live_ready(S) \
+                and now >= retry_at.get("live", now):
+            retry_at["live"] = now + timedelta(minutes=5)   # a failed start is retried every 5 minutes, not every 20 s
             try:
                 e, routes = await asyncio.to_thread(live_engine, tg, True)
                 earlier = await asyncio.to_thread(todays_bars, e.kite, routes, datetime.now(IST))

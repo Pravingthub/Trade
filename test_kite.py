@@ -214,3 +214,22 @@ def test_official_close_replaces_the_last_trade_close(tmp_path):
     assert float(d["close"].iloc[-1]) == 25921.2 and float(d["high"].iloc[-1]) == 25921.2 and len(d) == 2
     assert float(d["close"].iloc[0]) == 25698.9                        # older sessions untouched
     assert K.official_close_fix(Kite(), st, "NIFTY50", ("NSE", "NIFTY 50"), date(2026, 12, 8)) == ""   # already right
+
+
+def test_official_close_never_lands_on_an_older_day(tmp_path):
+    from datetime import date
+
+    import pandas as pd
+
+    import pravin_kite as K
+    from pravin_quant import IST
+    st = K.LocalStore(tmp_path)
+    idx = pd.DatetimeIndex(["2026-12-16", "2026-12-17"]).tz_localize(IST)     # Friday 18 Dec never downloaded
+    st.save("NIFTY50", "day", pd.DataFrame({"open": [1.0, 2.0], "high": [3.0, 4.0], "low": [0.5, 1.5],
+                                            "close": [2.0, 3.0], "volume": [0, 0]}, index=idx))
+
+    class Kite:
+        def quote(self, keys):
+            return {keys[0]: {"ohlc": {"close": 9.0}}}
+    assert K.official_close_fix(Kite(), st, "NIFTY50", ("NSE", "NIFTY 50"), date(2026, 12, 21), date(2026, 12, 18)) == ""
+    assert float(st.load("NIFTY50", "day")["close"].iloc[-1]) == 3.0

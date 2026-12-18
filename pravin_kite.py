@@ -47,7 +47,7 @@ DEFAULT_INSTRUMENTS = {          # our id -> (exchange, Kite tradingsymbol)
 HISTORY_ONLY = {"INDIAVIX": ("NSE", "INDIA VIX")}   # fetched for research (fetch --ids INDIAVIX), never traded
 
 
-def official_close_fix(kite, store, iid: str, symbol: tuple[str, str], today) -> str:
+def official_close_fix(kite, store, iid: str, symbol: tuple[str, str], today, prev_session=None) -> str:
     """Make the previous session's daily candle carry NSE's OFFICIAL close (set in the closing auction
     after 15:30), which Kite's quote reports as ohlc.close. A candle saved at the end of the day can
     hold the last traded price instead (7 Dec 2026: 25,845.65 stored vs 25,921.20 official), and the
@@ -63,6 +63,8 @@ def official_close_fix(kite, store, iid: str, symbol: tuple[str, str], today) ->
     if not prev:
         return ""
     i = prev[-1]
+    if prev_session is not None and dates[i] != prev_session:
+        return ""                                    # yesterday's candle is missing: never stamp its close on an older day
     row = d.iloc[[i]].copy()
     old = float(row["close"].iloc[0])
     if abs(old - official) < 0.01:

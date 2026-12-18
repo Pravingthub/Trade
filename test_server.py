@@ -1096,3 +1096,33 @@ def test_stop_live_feed_closes_ticker_and_silences_engine():
     assert kt.calls == ["stop_retry", "close"] and e.feed_stopped and e.ticker is None
     PS.stop_live_feed(e)                    # twice is harmless
     PS.stop_live_feed(None)
+
+
+def test_desk_refuses_levels_from_an_older_day(tmp_path):
+    import pravin_kite as K
+    st = K.LocalStore(tmp_path)
+    idx = pd.DatetimeIndex(["2026-12-16", "2026-12-17"]).tz_localize(IST)
+    frame = pd.DataFrame({"open": [1.0, 2.0], "high": [3.0, 4.0], "low": [0.5, 1.5], "close": [2.0, 3.0],
+                          "volume": [0, 0]}, index=idx)
+    st.save("NIFTY50", "day", frame)
+    msg = PS.levels_problem(st, ["NIFTY50"], date(2026, 12, 21), date(2026, 12, 18))
+    assert "2026-12-17" in msg and "2026-12-18" in msg                  # Monday on Thursday's levels: refused
+    assert PS.levels_problem(st, ["NIFTY50"], date(2026, 12, 18), date(2026, 12, 17)) == ""
+    assert "None" in PS.levels_problem(st, ["BANKNIFTY"], date(2026, 12, 18), date(2026, 12, 17))
+
+
+def test_refresh_recent_downloads_the_missed_day(tmp_path):
+    import pravin_kite as K
+    st = K.LocalStore(tmp_path)
+    asked = []
+
+    class Kite:
+        def historical_data(self, tok, s, e, iv):
+            asked.append((tok, iv, e))
+            if iv != "day":
+                return []
+            return [{"date": datetime(2026, 12, 18, tzinfo=IST), "open": 1, "high": 2, "low": 0.5, "close": 1.5,
+                     "volume": 0}]
+    PS.refresh_recent(Kite(), st, {"NIFTY50": 256265}, date(2026, 12, 21), sleep=lambda s: None)
+    assert {iv for _, iv, _ in asked} == {"day", "5minute"}
+    assert PS.levels_problem(st, ["NIFTY50"], date(2026, 12, 21), date(2026, 12, 18)) == ""
